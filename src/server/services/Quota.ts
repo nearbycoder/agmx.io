@@ -1,188 +1,55 @@
-import { and, count, eq, gte, isNull, sql } from "drizzle-orm"
-import { Context, Effect, Layer } from "effect"
-import { QuotaExceeded } from "~/shared/api/errors"
+import { and, eq, sql } from "drizzle-orm"
+import { QuotaExceeded, type QuotaLimit } from "~/shared/api/errors"
 import { getPlan, type Plan } from "~/shared/plans"
 import { agents, domains, inboxes, usageDaily, user } from "../db/schema"
-import { Db } from "./Db"
+import { currentDb, serviceTag, thunk } from "./Db"
 
-export const utcDay = (date = new Date()) => date.toISOString().slice(0, 10)
-export const utcMonthStart = (date = new Date()) => `${date.toISOString().slice(0, 7)}-01`
+export const utcDay = (d = new Date()) => d.toISOString().slice(0, 10)
+export const utcMonthStart = (d = new Date()) => `${d.toISOString().slice(0, 7)}-01`
 
-export interface SendUsage {
-  readonly sentToday: number
-  readonly sentThisMonth: number
-  readonly receivedThisMonth: number
-  readonly droppedThisMonth: number
+const over = (limit: QuotaLimit, max: number, used: number, message: string): never => { throw new QuotaExceeded({ limit, max, used, message }) }
+const bumpUsage = (userId: string, col: "received" | "dropped", n: number) =>
+  currentDb().insert(usageDaily).values({ userId, day: utcDay(), [col]: n }).onConflictDoUpdate({
+    target: [usageDaily.userId, usageDaily.day],
+    set: col === "received" ? { received: sql`${usageDaily.received} + ${n}` } : { dropped: sql`${usageDaily.dropped} + ${n}` }
+  })
+const checkCount = async (userId: string, countExpr: ReturnType<typeof sql<number>>, limit: QuotaLimit, pick: (p: Plan) => number | null, msg: (p: Plan, max: number) => string) => {
+  const [r] = await currentDb().select({ plan: user.plan, n: countExpr }).from(user).where(eq(user.id, userId)).limit(1)
+  const p = getPlan(r?.plan), max = pick(p), used = r?.n ?? 0
+  if (max !== null && used >= max) over(limit, max, used, msg(p, max))
 }
 
-/**
- * Plan enforcement. Every check reads the plan fresh from the database so
- * upgrades apply instantly, and send reservations take a per-account advisory
- * lock so concurrent sends can't overshoot the quota.
- */
-export class Quota extends Context.Service<Quota, {
-  planFor(userId: string): Effect.Effect<Plan>
-  usage(userId: string): Effect.Effect<SendUsage>
-  checkAgents(userId: string): Effect.Effect<void, QuotaExceeded>
-  checkInboxes(userId: string, agentId: string): Effect.Effect<void, QuotaExceeded>
-  checkDomains(userId: string): Effect.Effect<void, QuotaExceeded>
-  checkMessageSize(userId: string, bytes: number): Effect.Effect<void, QuotaExceeded>
-  /** Must run inside a transaction. Reserves `recipients` sends or fails. */
-  reserveSends(userId: string, recipients: number): Effect.Effect<void, QuotaExceeded>
-  refundSends(userId: string, recipients: number): Effect.Effect<void>
-  recordReceived(userId: string, count: number): Effect.Effect<void>
-  /** Whether an inbound message of `bytes` fits the account's monthly receive and size limits. */
-  admitInbound(userId: string, bytes: number): Effect.Effect<{ ok: true } | { ok: false; reason: string }>
-  recordDropped(userId: string, count: number): Effect.Effect<void>
-}>()("agmx/services/Quota") {
-  static readonly layer = Layer.effect(
-    Quota,
-    Effect.gen(function* () {
-      const db = yield* Db
-
-      const planFor = (userId: string) =>
-        db
-          .use((d) => d.select({ plan: user.plan }).from(user).where(eq(user.id, userId)).limit(1))
-          .pipe(Effect.map((rows) => getPlan(rows[0]?.plan)))
-
-      const usage = (userId: string) =>
-        db
-          .use((d) =>
-            d
-              .select({
-                sentToday: sql<number>`coalesce(sum(case when ${usageDaily.day} = ${utcDay()} then ${usageDaily.sent} else 0 end), 0)::int`,
-                sentThisMonth: sql<number>`coalesce(sum(${usageDaily.sent}), 0)::int`,
-                receivedThisMonth: sql<number>`coalesce(sum(${usageDaily.received}), 0)::int`,
-                droppedThisMonth: sql<number>`coalesce(sum(${usageDaily.dropped}), 0)::int`
-              })
-              .from(usageDaily)
-              .where(and(eq(usageDaily.userId, userId), gte(usageDaily.day, utcMonthStart())))
-          )
-          .pipe(Effect.map((rows) => rows[0] ?? { sentToday: 0, sentThisMonth: 0, receivedThisMonth: 0, droppedThisMonth: 0 }))
-
-      const exceeded = (limit: QuotaExceeded["limit"], max: number, used: number, message: string) =>
-        Effect.fail(new QuotaExceeded({ limit, max, used, message }))
-
-      return Quota.of({
-        planFor,
-        usage,
-
-        checkAgents: Effect.fn("Quota.checkAgents")(function* (userId) {
-          const plan = yield* planFor(userId)
-          if (plan.maxAgents === null) return
-          const [row] = yield* db.use((d) => d.select({ n: count() }).from(agents).where(eq(agents.userId, userId)))
-          const used = row?.n ?? 0
-          if (used >= plan.maxAgents)
-            return yield* exceeded("agents", plan.maxAgents, used, `The ${plan.name} plan allows ${plan.maxAgents} agents. Upgrade to add more.`)
-        }),
-
-        checkInboxes: Effect.fn("Quota.checkInboxes")(function* (userId, agentId) {
-          const plan = yield* planFor(userId)
-          if (plan.inboxesPerAgent === null) return
-          // Temporary inboxes have their own cap and don't count against the plan.
-          const [row] = yield* db.use((d) => d.select({ n: count() }).from(inboxes).where(and(eq(inboxes.agentId, agentId), isNull(inboxes.expiresAt))))
-          const used = row?.n ?? 0
-          if (used >= plan.inboxesPerAgent)
-            return yield* exceeded(
-              "inboxes_per_agent",
-              plan.inboxesPerAgent,
-              used,
-              `The ${plan.name} plan allows ${plan.inboxesPerAgent} inbox${plan.inboxesPerAgent === 1 ? "" : "es"} per agent.`
-            )
-        }),
-
-        checkDomains: Effect.fn("Quota.checkDomains")(function* (userId) {
-          const plan = yield* planFor(userId)
-          if (plan.customDomains === null) return
-          const [row] = yield* db.use((d) => d.select({ n: count() }).from(domains).where(eq(domains.userId, userId)))
-          const used = row?.n ?? 0
-          if (used >= plan.customDomains)
-            return yield* exceeded(
-              "custom_domains",
-              plan.customDomains,
-              used,
-              plan.customDomains === 0
-                ? `Custom domains are not included in the ${plan.name} plan.`
-                : `The ${plan.name} plan allows ${plan.customDomains} custom domains.`
-            )
-        }),
-
-        checkMessageSize: Effect.fn("Quota.checkMessageSize")(function* (userId, bytes) {
-          const plan = yield* planFor(userId)
-          const max = plan.maxMessageMb * 1024 * 1024
-          if (bytes > max)
-            return yield* exceeded("message_size", max, bytes, `Messages on the ${plan.name} plan can be at most ${plan.maxMessageMb} MB.`)
-        }),
-
-        reserveSends: Effect.fn("Quota.reserveSends")(function* (userId, recipients) {
-          yield* db.use((d) => d.execute(sql`select pg_advisory_xact_lock(hashtext(${`sends:${userId}`}))`))
-          const plan = yield* planFor(userId)
-          const current = yield* usage(userId)
-          if (plan.dailySends !== null && current.sentToday + recipients > plan.dailySends)
-            return yield* exceeded(
-              "daily_sends",
-              plan.dailySends,
-              current.sentToday,
-              `Daily send limit reached (${plan.dailySends.toLocaleString()} on ${plan.name}). Resets at 00:00 UTC.`
-            )
-          if (plan.monthlySends !== null && current.sentThisMonth + recipients > plan.monthlySends)
-            return yield* exceeded(
-              "monthly_sends",
-              plan.monthlySends,
-              current.sentThisMonth,
-              `Monthly send limit reached (${plan.monthlySends.toLocaleString()} on ${plan.name}). Upgrade or wait for the next month.`
-            )
-          yield* db.use((d) =>
-            d
-              .insert(usageDaily)
-              .values({ userId, day: utcDay(), sent: recipients })
-              .onConflictDoUpdate({ target: [usageDaily.userId, usageDaily.day], set: { sent: sql`${usageDaily.sent} + ${recipients}` } })
-          )
-        }),
-
-        refundSends: (userId, recipients) =>
-          db
-            .use((d) =>
-              d
-                .update(usageDaily)
-                .set({ sent: sql`greatest(${usageDaily.sent} - ${recipients}, 0)` })
-                .where(and(eq(usageDaily.userId, userId), eq(usageDaily.day, utcDay())))
-            )
-            .pipe(Effect.asVoid),
-
-        admitInbound: (userId, bytes) =>
-          Effect.gen(function* () {
-            const plan = yield* planFor(userId)
-            if (bytes > plan.maxInboundMb * 1024 * 1024)
-              return { ok: false, reason: `message is ${(bytes / 1024 / 1024).toFixed(1)} MB; the ${plan.name} plan accepts up to ${plan.maxInboundMb} MB` } as const
-            if (plan.monthlyReceives !== null) {
-              const current = yield* usage(userId)
-              if (current.receivedThisMonth >= plan.monthlyReceives)
-                return { ok: false, reason: `monthly receive limit reached (${plan.monthlyReceives.toLocaleString()} on ${plan.name})` } as const
-            }
-            return { ok: true } as const
-          }),
-
-        recordDropped: (userId, n) =>
-          db
-            .use((d) =>
-              d
-                .insert(usageDaily)
-                .values({ userId, day: utcDay(), dropped: n })
-                .onConflictDoUpdate({ target: [usageDaily.userId, usageDaily.day], set: { dropped: sql`${usageDaily.dropped} + ${n}` } })
-            )
-            .pipe(Effect.asVoid),
-
-        recordReceived: (userId, n) =>
-          db
-            .use((d) =>
-              d
-                .insert(usageDaily)
-                .values({ userId, day: utcDay(), received: n })
-                .onConflictDoUpdate({ target: [usageDaily.userId, usageDaily.day], set: { received: sql`${usageDaily.received} + ${n}` } })
-            )
-            .pipe(Effect.asVoid)
-      })
-    })
-  )
+export const quotaService = {
+  checkAgents: (uid: string) => checkCount(uid, sql<number>`(select count(*)::int from ${agents} where ${agents.userId} = ${uid})`, "agents", (p) => p.maxAgents, (p, m) => `The ${p.name} plan allows ${m} agents. Upgrade to add more.`),
+  checkInboxes: (uid: string, aid: string) => checkCount(uid, sql<number>`(select count(*)::int from ${inboxes} where ${inboxes.agentId} = ${aid} and ${inboxes.expiresAt} is null)`, "inboxes_per_agent", (p) => p.inboxesPerAgent, (p, m) => `The ${p.name} plan allows ${m} inbox${m === 1 ? "" : "es"} per agent.`),
+  checkDomains: (uid: string) => checkCount(uid, sql<number>`(select count(*)::int from ${domains} where ${domains.userId} = ${uid})`, "custom_domains", (p) => p.customDomains, (p, m) => m === 0 ? `Custom domains are not included in the ${p.name} plan.` : `The ${p.name} plan allows ${m} custom domains.`),
+  async checkMessageSize(uid: string, bytes: number, knownPlan?: string) {
+    const p = getPlan(knownPlan ?? (await currentDb().select({ plan: user.plan }).from(user).where(eq(user.id, uid)).limit(1))[0]?.plan), max = p.maxMessageMb * 1048576
+    if (bytes > max) over("message_size", max, bytes, `Messages on the ${p.name} plan can be at most ${p.maxMessageMb} MB.`)
+  },
+  async reserveSends(userId: string, recipients: number) {
+    const d = currentDb(), day = utcDay(), month = utcMonthStart()
+    const [r] = await d.select({
+      plan: user.plan,
+      sentToday: sql<number>`coalesce((select sum(case when day = ${day} then sent else 0 end)::int from ${usageDaily} where user_id = ${userId} and day >= ${month}), 0)`,
+      sentThisMonth: sql<number>`coalesce((select sum(sent)::int from ${usageDaily} where user_id = ${userId} and day >= ${month}), 0)`,
+      _lock: sql<unknown>`pg_advisory_xact_lock(hashtext(${`sends:${userId}`}))`
+    }).from(user).where(eq(user.id, userId)).limit(1)
+    const p = getPlan(r?.plan), today = r?.sentToday ?? 0, mo = r?.sentThisMonth ?? 0
+    if (p.dailySends !== null && today + recipients > p.dailySends) over("daily_sends", p.dailySends, today, `Daily send limit reached (${p.dailySends.toLocaleString()} on ${p.name}). Resets at 00:00 UTC.`)
+    if (p.monthlySends !== null && mo + recipients > p.monthlySends) over("monthly_sends", p.monthlySends, mo, `Monthly send limit reached (${p.monthlySends.toLocaleString()} on ${p.name}).`)
+    await d.insert(usageDaily).values({ userId, day, sent: recipients }).onConflictDoUpdate({ target: [usageDaily.userId, usageDaily.day], set: { sent: sql`${usageDaily.sent} + ${recipients}` } })
+  },
+  refundSends: async (uid: string, n: number) => { await currentDb().update(usageDaily).set({ sent: sql`greatest(${usageDaily.sent} - ${n}, 0)` }).where(and(eq(usageDaily.userId, uid), eq(usageDaily.day, utcDay()))) },
+  async admitInbound(uid: string, bytes: number, known?: { plan: string; receivedThisMonth: number }): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const k = known ?? await currentDb().select({ plan: user.plan, receivedThisMonth: sql<number>`coalesce((select sum(received)::int from ${usageDaily} where user_id = ${uid} and day >= ${utcMonthStart()}), 0)` }).from(user).where(eq(user.id, uid)).limit(1).then((r) => r[0])
+    const p = getPlan(k?.plan)
+    if (bytes > p.maxInboundMb * 1048576) return { ok: false, reason: `message exceeds ${p.maxInboundMb} MB (${p.name})` }
+    if (p.monthlyReceives !== null && (k?.receivedThisMonth ?? 0) >= p.monthlyReceives) return { ok: false, reason: `monthly receive limit reached (${p.monthlyReceives.toLocaleString()} on ${p.name})` }
+    return { ok: true }
+  },
+  recordDropped: (uid: string, n: number) => bumpUsage(uid, "dropped", n).then(() => {}),
+  recordReceived: (uid: string, n: number) => bumpUsage(uid, "received", n).then(() => {})
 }
+
+export const Quota = serviceTag("agmx/services/Quota", { admitInbound: (uid: string, bytes: number) => thunk(() => quotaService.admitInbound(uid, bytes)) })

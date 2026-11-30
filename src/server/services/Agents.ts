@@ -1,603 +1,170 @@
-import { and, count, desc, eq, inArray, isNull, sql } from "drizzle-orm"
-import { Context, Effect, Layer } from "effect"
-import type { Principal } from "~/shared/api/Authorization"
+import { and, count, desc, eq, isNull, sql } from "drizzle-orm"
 import type * as D from "~/shared/api/domain"
-import { Conflict, Forbidden, InvalidRequest, NotFound, QuotaExceeded } from "~/shared/api/errors"
+import { InvalidRequest, QuotaExceeded } from "~/shared/api/errors"
 import { isValidEmail, normalizeUsername, RESERVED_USERNAMES, USERNAME_RE } from "~/shared/address"
-import { agents, apiKeys, domains, inboxes, inboxRules, messages, user } from "../db/schema"
-import type { AgentRow, InboxRow, InboxRuleRow } from "../db/types"
+import { agents, apiKeys, domains, inboxes, inboxRules, user, type AgentRow, type InboxRow, type InboxRuleRow } from "../db/schema"
 import { env, isSystemAddress } from "../env"
-import { newId, randomToken, sha256 } from "../ids"
-import { toAgent, toInbox, type InboxStats } from "../serialize"
-import { canAccessAgent, requireAccount } from "./access"
-import { Db } from "./Db"
-import { Quota } from "./Quota"
+import { canAccessAgent, conf, currentDb as db, forb, inv, iso, isoN, newId, nf, randomToken, requireAccount, serviceTag, sha256, sqlClient, thunk, toAgent, toInbox, useUnique, withTransaction } from "./Db"
+import { quotaService } from "./Quota"
 
-const ADJECTIVES = ["swift", "quiet", "bright", "clever", "brave", "lucid", "nimble", "steady", "keen", "calm", "bold", "witty", "sunny", "cosmic", "amber", "silver", "neon", "polar", "rapid", "zesty"]
-const NOUNS = ["otter", "falcon", "lynx", "heron", "fox", "badger", "orca", "raven", "gecko", "panda", "koala", "wren", "bison", "manta", "puffin", "tapir", "ibis", "yak", "newt", "owl"]
+const ADJ = "swift,quiet,bright,clever,brave,lucid,nimble,steady,keen,calm,bold,witty,sunny,cosmic,amber,silver,neon,polar,rapid,zesty".split(",")
+const NOUN = "otter,falcon,lynx,heron,fox,badger,orca,raven,gecko,panda,koala,wren,bison,manta,puffin,tapir,ibis,yak,newt,owl".split(",")
+const randUser = () => `${ADJ[(Math.random() * 20) | 0]}-${NOUN[(Math.random() * 20) | 0]}-${1000 + ((Math.random() * 9000) | 0)}`
+const DOM_RE = /^[a-z0-9.-]+\.[a-z]{2,}$/, lastUsedTouch = new Map<string, number>()
 
-const randomUsername = () => {
-  const pick = <T,>(list: ReadonlyArray<T>) => list[Math.floor(Math.random() * list.length)]!
-  return `${pick(ADJECTIVES)}-${pick(NOUNS)}-${Math.floor(1000 + Math.random() * 9000)}`
-}
-
-const validateWebhookUrl = (url: string | null | undefined) => {
-  if (url === undefined || url === null || url.trim() === "") return Effect.succeed(url === undefined ? undefined : null)
+const checkUrl = (url: string | null | undefined, field = "webhookUrl"): string | null | undefined => {
+  if (url === undefined || url === null || !url.trim()) return url === undefined ? undefined : null
   try {
-    const parsed = new URL(url.trim())
-    if (!["https:", "http:"].includes(parsed.protocol)) throw new Error("bad protocol")
-    if (env.isProduction && parsed.protocol !== "https:")
-      return Effect.fail(new InvalidRequest({ message: "Webhook URLs must use https.", field: "webhookUrl" }))
-    return Effect.succeed(parsed.toString())
-  } catch {
-    return Effect.fail(new InvalidRequest({ message: "Webhook URL is not a valid URL.", field: "webhookUrl" }))
+    const u = new URL(url.trim()); if (!["https:", "http:"].includes(u.protocol)) throw 0
+    if (env.isProduction && u.protocol !== "https:") inv("Webhook URLs must use https.", field)
+    return u.toString()
+  } catch (e) { if (e instanceof InvalidRequest) throw e; inv("Invalid webhook URL.", field) }
+}
+const toRule = (r: InboxRuleRow): D.InboxRuleT => ({ id: r.id, inboxId: r.inboxId, position: r.position, field: r.field, value: r.value, action: r.action, target: r.target, enabled: r.enabled, createdAt: iso(r.createdAt) })
+const toKey = (r: typeof apiKeys.$inferSelect, agentName: string | null): D.ApiKeyT => ({ id: r.id, name: r.name, prefix: r.prefix, agentId: r.agentId, agentName, scope: r.agentId ? "agent" : "account", lastUsedAt: isoN(r.lastUsedAt), createdAt: iso(r.createdAt) })
+
+const validateRule = (p: D.Principal, r: { field: string; value: string; action: string; target?: string | null }) => {
+  const v = r.value.trim().toLowerCase(), target = r.target?.trim() || null
+  if (r.field === "sender" && !v.includes("@")) inv("Sender rules need a full address.", "value")
+  if (r.field === "domain" && !DOM_RE.test(v.replace(/^@/, ""))) inv("Domain rules need a domain.", "value")
+  if ((r.action === "forward" || r.action === "webhook") && p.kind === "agent_key") inv("Requires a human or account key.", "action")
+  if (r.action === "label" && !target) inv("Label rules need target.", "target")
+  if (r.action === "forward" && !(target && isValidEmail(target))) inv("Forward rules need an email target.", "target")
+  if (r.action === "webhook") { if (!target) inv("Webhook rules need a URL target.", "target"); checkUrl(target, "target") }
+  return { value: r.field === "domain" ? v.replace(/^@/, "") : r.field === "subject" ? r.value.trim() : v, target: r.action === "label" ? target!.toLowerCase().slice(0, 40) : target }
+}
+
+const loadAgents = async (p: D.Principal, agentId?: string) => {
+  const scope = p.agentId ?? agentId ?? null
+  const rows = scope
+    ? await sqlClient`select a.*, coalesce((select json_agg(i order by i.created_at) from inboxes i where i.agent_id = a.id), '[]'::json) as inboxes_json from agents a where a.user_id = ${p.userId} and a.id = ${scope} order by a.created_at desc`
+    : await sqlClient`select a.*, coalesce((select json_agg(i order by i.created_at) from inboxes i where i.agent_id = a.id), '[]'::json) as inboxes_json from agents a where a.user_id = ${p.userId} order by a.created_at desc`
+  const loaded = rows.map((r: any) => ({ webhookSecret: r.webhook_secret as string, agent: toAgent(r) }))
+  const isRole = (a: (typeof loaded)[number]) => a.agent.inboxes.length > 0 && a.agent.inboxes.every((i) => isSystemAddress(i.address))
+  return [...loaded.filter((a) => !isRole(a)), ...loaded.filter(isRole)]
+}
+
+const resolveDomain = async (userId: string, requested?: string) => {
+  const domain = (requested ?? env.mailDomain).trim().toLowerCase()
+  if (domain === env.mailDomain) return { domain, domainId: null as string | null }
+  if (domain === env.operatorDomain) {
+    if ((await db().select({ role: user.role }).from(user).where(eq(user.id, userId)).limit(1))[0]?.role !== "admin") inv(`Only operators can use ${domain}.`, "domain")
+    return { domain, domainId: null as string | null }
   }
+  const [row] = await db().select().from(domains).where(and(eq(domains.name, domain), eq(domains.userId, userId))).limit(1)
+  if (!row) inv(`Domain ${domain} not connected.`, "domain")
+  if (row!.status !== "verified") inv(`Domain ${domain} not verified.`, "domain")
+  return { domain, domainId: row!.id as string | null }
 }
 
-export interface CreateInboxInput {
-  agentId: string
-  username?: string | undefined
-  domain?: string | undefined
-  displayName?: string | null | undefined
-  expiresIn?: number | undefined
-  maxMessages?: number | undefined
-  acceptFrom?: ReadonlyArray<string> | undefined
+const requireAgent = async (p: D.Principal, id: string): Promise<AgentRow> => {
+  if (!canAccessAgent(p, id)) nf("agent")
+  return (await db().select().from(agents).where(and(eq(agents.id, id), eq(agents.userId, p.userId))).limit(1))[0] ?? nf("agent")
 }
-
-const MAX_TEMPORARY_PER_AGENT = 10
-const MIN_TTL = 60
-const MAX_TTL = 7 * 86_400
-
-const toRule = (row: InboxRuleRow): typeof D.InboxRule.Type => ({
-  id: row.id,
-  inboxId: row.inboxId,
-  position: row.position,
-  field: row.field,
-  value: row.value,
-  action: row.action,
-  target: row.target,
-  enabled: row.enabled,
-  createdAt: row.createdAt.toISOString()
-})
-
-const validateRule = (principal: Principal, rule: { field: string; value: string; action: string; target?: string | null | undefined }) => {
-  const value = rule.value.trim().toLowerCase()
-  if (rule.field === "sender" && !value.includes("@"))
-    return Effect.fail(new InvalidRequest({ message: "Sender rules need a full address, e.g. noreply@github.com. Use a domain rule for github.com.", field: "value" }))
-  if (rule.field === "domain" && !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(value.replace(/^@/, "")))
-    return Effect.fail(new InvalidRequest({ message: "Domain rules need a domain such as github.com.", field: "value" }))
-  if ((rule.action === "forward" || rule.action === "webhook") && principal.kind === "agent_key")
-    return Effect.fail(new InvalidRequest({ message: "Forward and webhook rules can only be created by a human or an account key.", field: "action" }))
-  const target = rule.target?.trim() || null
-  if (rule.action === "label" && !target) return Effect.fail(new InvalidRequest({ message: "Label rules need a label name in `target`.", field: "target" }))
-  if (rule.action === "forward" && !(target && isValidEmail(target)))
-    return Effect.fail(new InvalidRequest({ message: "Forward rules need an email address in `target`.", field: "target" }))
-  if (rule.action === "webhook") {
-    try {
-      const url = new URL(target ?? "")
-      if (!["http:", "https:"].includes(url.protocol) || (env.isProduction && url.protocol !== "https:")) throw new Error("protocol")
-    } catch {
-      return Effect.fail(new InvalidRequest({ message: "Webhook rules need an https URL in `target`.", field: "target" }))
-    }
+const requireInbox = async (p: D.Principal, idOrAddr: string): Promise<InboxRow> => {
+  const k = idOrAddr.trim().toLowerCase()
+  const [r] = await db().select().from(inboxes).where(and(eq(inboxes.userId, p.userId), k.includes("@") ? eq(inboxes.address, k) : eq(inboxes.id, idOrAddr.trim()))).limit(1)
+  if (!r || !canAccessAgent(p, r.agentId)) nf("inbox")
+  return r!
+}
+const requireRule = async (p: D.Principal, id: string) => {
+  const r = (await db().select().from(inboxRules).where(and(eq(inboxRules.id, id), eq(inboxRules.userId, p.userId))).limit(1))[0] ?? nf("rule")
+  await requireInbox(p, r.inboxId); return r
+}
+const mintKey = async (userId: string, agentId: string | null, name: string) => {
+  const key = `agmx_${agentId ? "agt" : "acc"}_${randomToken(40)}`, id = newId("key")
+  const [row] = await db().insert(apiKeys).values({ id, userId, agentId, name, prefix: `${key.slice(0, 13)}…${key.slice(-4)}`, keyHash: sha256(key) }).returning()
+  return { id, key, row: row! }
+}
+const createInboxForUser = async (userId: string, i: D.CreateInboxPayloadT & { agentId: string }): Promise<InboxRow> => {
+  const temp = i.expiresIn !== undefined
+  if (temp) {
+    if (!Number.isInteger(i.expiresIn) || i.expiresIn! < 60 || i.expiresIn! > 7 * 86_400) inv("expiresIn must be 60s–7d.", "expiresIn")
+    const [r] = await db().select({ n: count() }).from(inboxes).where(and(eq(inboxes.agentId, i.agentId), sql`${inboxes.expiresAt} is not null and ${inboxes.expiresAt} > now()`))
+    if ((r?.n ?? 0) >= 10) throw new QuotaExceeded({ limit: "inboxes_per_agent", max: 10, used: r?.n ?? 0, message: "Max 10 active temporary inboxes." })
+  } else await quotaService.checkInboxes(userId, i.agentId)
+  if (i.maxMessages !== undefined && (!Number.isInteger(i.maxMessages) || i.maxMessages < 1 || i.maxMessages > 10_000)) inv("maxMessages must be 1–10000.", "maxMessages")
+  const acceptFrom = (i.acceptFrom ?? []).map((v) => v.trim().toLowerCase()).filter(Boolean)
+  for (const s of acceptFrom) if (!s.includes("@") && !DOM_RE.test(s.replace(/^@/, ""))) inv(`Invalid acceptFrom "${s}".`, "acceptFrom")
+  const { domain, domainId } = await resolveDomain(userId, i.domain), explicit = Boolean(i.username?.trim())
+  for (let n = 0; n < 5; n++) {
+    const localPart = explicit ? normalizeUsername(i.username!) : temp ? `tmp-${randUser()}` : randUser()
+    if (!USERNAME_RE.test(localPart) || localPart.includes("+")) inv("Invalid username.", "username")
+    if (domain === env.mailDomain && (RESERVED_USERNAMES.has(localPart) || localPart.length < 3)) inv(localPart.length < 3 ? "Min 3 chars." : `"${localPart}" is reserved.`, "username")
+    const address = `${localPart}@${domain}`
+    const ins = await useUnique((d) => d.insert(inboxes).values({ id: newId("inb"), userId, agentId: i.agentId, domainId, localPart, domain, address, displayName: i.displayName ?? null, expiresAt: temp ? new Date(Date.now() + i.expiresIn! * 1000) : null, maxMessages: i.maxMessages ?? null }).returning())
+    if (!ins) { if (!explicit) continue; conf(`${address} is taken.`) }
+    const inbox = ins![0]!
+    if (acceptFrom.length) await db().insert(inboxRules).values(acceptFrom.map((s, position) => ({ id: newId("rul"), userId, inboxId: inbox.id, position, field: s.includes("@") ? ("sender" as const) : ("domain" as const), value: s.replace(/^@/, ""), action: "allow" as const })))
+    return inbox
   }
-  return Effect.succeed({
-    value: rule.field === "domain" ? value.replace(/^@/, "") : rule.field === "subject" ? rule.value.trim() : value,
-    target: rule.action === "label" ? target!.toLowerCase().slice(0, 40) : target
-  })
+  return conf("Could not allocate unique username.")
 }
 
-export class Agents extends Context.Service<Agents, {
-  list(principal: Principal): Effect.Effect<Array<typeof D.Agent.Type>>
-  get(principal: Principal, agentId: string): Effect.Effect<typeof D.AgentWithSecret.Type, NotFound>
-  create(
-    principal: Principal,
-    input: typeof D.CreateAgentPayload.Type
-  ): Effect.Effect<typeof D.CreateAgentResult.Type, QuotaExceeded | Conflict | InvalidRequest | Forbidden>
-  /** Creates an agent on behalf of a user, bypassing principal checks (used by sign-up approval). */
-  createForUser(
-    userId: string,
-    input: typeof D.CreateAgentPayload.Type,
-    options?: { createInbox?: boolean }
-  ): Effect.Effect<{ agent: AgentRow; inbox: InboxRow | null }, QuotaExceeded | Conflict | InvalidRequest>
-  update(principal: Principal, agentId: string, input: typeof D.UpdateAgentPayload.Type): Effect.Effect<typeof D.Agent.Type, NotFound | InvalidRequest | Forbidden>
-  remove(principal: Principal, agentId: string): Effect.Effect<void, NotFound | Forbidden>
-  rotateWebhookSecret(principal: Principal, agentId: string): Effect.Effect<typeof D.AgentWithSecret.Type, NotFound>
-  requireAgent(principal: Principal, agentId: string): Effect.Effect<AgentRow, NotFound>
-
-  listInboxes(principal: Principal, agentId?: string): Effect.Effect<Array<typeof D.Inbox.Type>>
-  getInbox(principal: Principal, inboxId: string): Effect.Effect<typeof D.Inbox.Type, NotFound>
-  requireInbox(principal: Principal, idOrAddress: string): Effect.Effect<InboxRow, NotFound>
-  createInbox(
-    principal: Principal,
-    input: typeof D.CreateInboxPayload.Type
-  ): Effect.Effect<typeof D.Inbox.Type, QuotaExceeded | Conflict | InvalidRequest | NotFound | Forbidden>
-  createInboxForUser(userId: string, input: CreateInboxInput): Effect.Effect<InboxRow, QuotaExceeded | Conflict | InvalidRequest>
-  updateInbox(principal: Principal, inboxId: string, input: typeof D.UpdateInboxPayload.Type): Effect.Effect<typeof D.Inbox.Type, NotFound | Forbidden>
-  removeInbox(principal: Principal, inboxId: string): Effect.Effect<void, NotFound>
-
-  listKeys(principal: Principal): Effect.Effect<Array<typeof D.ApiKey.Type>, Forbidden>
-  createKey(principal: Principal, input: typeof D.CreateApiKeyPayload.Type): Effect.Effect<typeof D.CreatedApiKey.Type, NotFound | Forbidden>
-  mintKey(userId: string, agentId: string | null, name: string): Effect.Effect<{ id: string; key: string }>
-  revokeKey(principal: Principal, keyId: string): Effect.Effect<void, NotFound | Forbidden>
-  listRules(principal: Principal, inboxId: string): Effect.Effect<Array<typeof D.InboxRule.Type>, NotFound>
-  createRule(principal: Principal, inboxId: string, input: typeof D.CreateRulePayload.Type): Effect.Effect<typeof D.InboxRule.Type, NotFound | InvalidRequest>
-  updateRule(principal: Principal, ruleId: string, input: typeof D.UpdateRulePayload.Type): Effect.Effect<typeof D.InboxRule.Type, NotFound | InvalidRequest>
-  deleteRule(principal: Principal, ruleId: string): Effect.Effect<void, NotFound>
-  /** Resolve a bearer API key to a principal. */
-  authenticate(key: string): Effect.Effect<Principal | null>
-}>()("agmx/services/Agents") {
-  static readonly layer = Layer.effect(
-    Agents,
-    Effect.gen(function* () {
-      const db = yield* Db
-      const quota = yield* Quota
-
-      const inboxStats = (ids: ReadonlyArray<string>) =>
-        ids.length === 0
-          ? Effect.succeed(new Map<string, InboxStats>())
-          : db
-              .use((d) =>
-                d
-                  .select({
-                    inboxId: messages.inboxId,
-                    messageCount: count(),
-                    unreadCount: sql<number>`count(*) filter (where ${messages.isRead} = false and ${messages.direction} = 'inbound' and ${messages.isArchived} = false and ${messages.isSpam} = false)::int`
-                  })
-                  .from(messages)
-                  .where(inArray(messages.inboxId, [...ids]))
-                  .groupBy(messages.inboxId)
-              )
-              .pipe(Effect.map((rows) => new Map(rows.map((r) => [r.inboxId, { messageCount: r.messageCount, unreadCount: r.unreadCount }]))))
-
-      const serializeInboxes = (rows: ReadonlyArray<InboxRow>) =>
-        inboxStats(rows.map((r) => r.id)).pipe(Effect.map((stats) => rows.map((row) => toInbox(row, stats.get(row.id)))))
-
-      const loadAgents = (principal: Principal, agentId?: string) =>
-        Effect.gen(function* () {
-          const scopeId = principal.agentId ?? agentId
-          const rows = yield* db.use((d) =>
-            d
-              .select()
-              .from(agents)
-              .where(and(eq(agents.userId, principal.userId), scopeId ? eq(agents.id, scopeId) : undefined))
-              .orderBy(desc(agents.createdAt))
-          )
-          const inboxRows = rows.length
-            ? yield* db.use((d) =>
-                d
-                  .select()
-                  .from(inboxes)
-                  .where(inArray(inboxes.agentId, rows.map((r) => r.id)))
-                  .orderBy(inboxes.createdAt)
-              )
-            : []
-          const serialized = yield* serializeInboxes(inboxRows)
-          const loaded = rows.map((row) => ({ row, agent: toAgent(row, serialized.filter((i) => i.agentId === row.id)) }))
-          // The operator's role mailboxes (abuse@, postmaster@…) sort after the agents people actually work with,
-          // so they never become the default sender or the first thing in a list.
-          const roleOnly = (a: (typeof loaded)[number]) => a.agent.inboxes.length > 0 && a.agent.inboxes.every((i) => isSystemAddress(i.address))
-          return [...loaded.filter((a) => !roleOnly(a)), ...loaded.filter(roleOnly)]
-        })
-
-      const requireAgent = (principal: Principal, agentId: string) =>
-        Effect.gen(function* () {
-          if (!canAccessAgent(principal, agentId)) return yield* new NotFound({ message: "Agent not found.", resource: "agent" })
-          const [row] = yield* db.use((d) =>
-            d.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.userId, principal.userId))).limit(1)
-          )
-          if (!row) return yield* new NotFound({ message: "Agent not found.", resource: "agent" })
-          return row
-        })
-
-      const getAgent = (principal: Principal, agentId: string) =>
-        Effect.gen(function* () {
-          yield* requireAgent(principal, agentId)
-          const [loaded] = yield* loadAgents(principal, agentId)
-          if (!loaded) return yield* new NotFound({ message: "Agent not found.", resource: "agent" })
-          return { ...loaded.agent, webhookSecret: loaded.row.webhookSecret }
-        })
-
-      const resolveDomain = Effect.fn("Agents.resolveDomain")(function* (userId: string, requested: string | undefined) {
-        const domain = (requested ?? env.mailDomain).trim().toLowerCase()
-        if (domain === env.mailDomain) return { domain, domainId: null as string | null }
-        if (domain === env.operatorDomain) {
-          const [owner] = yield* db.use((d) => d.select({ role: user.role }).from(user).where(eq(user.id, userId)).limit(1))
-          if (owner?.role !== "admin")
-            return yield* new InvalidRequest({ message: `Only operators can create inboxes on ${domain}. Use @${env.mailDomain} instead.`, field: "domain" })
-          return { domain, domainId: null as string | null }
-        }
-        const [row] = yield* db.use((d) =>
-          d.select().from(domains).where(and(eq(domains.name, domain), eq(domains.userId, userId))).limit(1)
-        )
-        if (!row) return yield* new InvalidRequest({ message: `Domain ${domain} is not connected to this account.`, field: "domain" })
-        if (row.status !== "verified")
-          return yield* new InvalidRequest({ message: `Domain ${domain} is not verified yet. Publish its DNS records first.`, field: "domain" })
-        return { domain, domainId: row.id as string | null }
-      })
-
-      const createInboxForUser = Effect.fn("Agents.createInboxForUser")(function* (
-        userId: string,
-        input: CreateInboxInput
-      ): Effect.fn.Return<InboxRow, QuotaExceeded | Conflict | InvalidRequest> {
-        const temporary = input.expiresIn !== undefined
-        if (temporary) {
-          if (!Number.isInteger(input.expiresIn) || input.expiresIn! < MIN_TTL || input.expiresIn! > MAX_TTL)
-            return yield* new InvalidRequest({ message: `expiresIn must be between ${MIN_TTL} seconds and ${MAX_TTL / 86_400} days.`, field: "expiresIn" })
-          const [row] = yield* db.use((d) =>
-            d
-              .select({ n: count() })
-              .from(inboxes)
-              .where(and(eq(inboxes.agentId, input.agentId), sql`${inboxes.expiresAt} is not null and ${inboxes.expiresAt} > now()`))
-          )
-          if ((row?.n ?? 0) >= MAX_TEMPORARY_PER_AGENT)
-            return yield* new QuotaExceeded({
-              limit: "inboxes_per_agent",
-              max: MAX_TEMPORARY_PER_AGENT,
-              used: row?.n ?? 0,
-              message: `An agent can have at most ${MAX_TEMPORARY_PER_AGENT} temporary inboxes at once.`
-            })
-        } else {
-          yield* quota.checkInboxes(userId, input.agentId)
-        }
-        if (input.maxMessages !== undefined && (!Number.isInteger(input.maxMessages) || input.maxMessages < 1 || input.maxMessages > 10_000))
-          return yield* new InvalidRequest({ message: "maxMessages must be between 1 and 10,000.", field: "maxMessages" })
-        const acceptFrom = (input.acceptFrom ?? []).map((v) => v.trim().toLowerCase()).filter(Boolean)
-        for (const sender of acceptFrom) {
-          if (!sender.includes("@") && !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(sender.replace(/^@/, "")))
-            return yield* new InvalidRequest({ message: `"${sender}" isn't an address or domain.`, field: "acceptFrom" })
-        }
-        const { domain, domainId } = yield* resolveDomain(userId, input.domain)
-        const explicit = input.username !== undefined && input.username.trim() !== ""
-        const localPart = explicit ? normalizeUsername(input.username!) : temporary ? `tmp-${randomUsername()}` : randomUsername()
-        if (!USERNAME_RE.test(localPart))
-          return yield* new InvalidRequest({
-            message: "Usernames may contain lowercase letters, numbers, dots, dashes and underscores (max 64 characters).",
-            field: "username"
-          })
-        if (localPart.includes("+")) return yield* new InvalidRequest({ message: "Usernames cannot contain '+'.", field: "username" })
-        if (domain === env.mailDomain && (RESERVED_USERNAMES.has(localPart) || localPart.length < 3))
-          return yield* new InvalidRequest({
-            message: localPart.length < 3 ? "Usernames must be at least 3 characters." : `"${localPart}" is reserved.`,
-            field: "username"
-          })
-        const address = `${localPart}@${domain}`
-        const inserted = yield* db.useUnique((d) =>
-          d
-            .insert(inboxes)
-            .values({
-              id: newId("inb"),
-              userId,
-              agentId: input.agentId,
-              domainId,
-              localPart,
-              domain,
-              address,
-              displayName: input.displayName ?? null,
-              expiresAt: temporary ? new Date(Date.now() + input.expiresIn! * 1000) : null,
-              maxMessages: input.maxMessages ?? null
-            })
-            .returning()
-        )
-        if (inserted === null) {
-          if (!explicit) return yield* createInboxForUser(userId, input)
-          return yield* new Conflict({ message: `${address} is already taken. Try another username.` })
-        }
-        const inbox = inserted[0]!
-        if (acceptFrom.length) {
-          yield* db.use((d) =>
-            d.insert(inboxRules).values(
-              acceptFrom.map((sender, position) => ({
-                id: newId("rul"),
-                userId,
-                inboxId: inbox.id,
-                position,
-                field: sender.includes("@") ? ("sender" as const) : ("domain" as const),
-                value: sender.replace(/^@/, ""),
-                action: "allow" as const
-              }))
-            )
-          )
-        }
-        return inbox
-      })
-
-      const createForUser = Effect.fn("Agents.createForUser")(function* (
-        userId: string,
-        input: typeof D.CreateAgentPayload.Type,
-        options?: { createInbox?: boolean }
-      ) {
-        yield* quota.checkAgents(userId)
-        const webhookUrl = yield* validateWebhookUrl(input.webhookUrl)
-        return yield* db.transaction(
-          Effect.gen(function* () {
-            const [agent] = yield* db.use((d) =>
-              d
-                .insert(agents)
-                .values({
-                  id: newId("agt"),
-                  userId,
-                  name: input.name.trim(),
-                  description: input.description?.trim() || null,
-                  color: input.color ?? "lime",
-                  webhookUrl: webhookUrl ?? null,
-                  webhookSecret: `whsec_${randomToken(32)}`,
-                  sendPolicy: input.sendPolicy ?? "auto",
-                  approveAttachments: input.approveAttachments ?? false
-                })
-                .returning()
-            )
-            const inbox =
-              options?.createInbox || input.username !== undefined || input.domain !== undefined || input.createApiKey
-                ? yield* createInboxForUser(userId, { agentId: agent!.id, username: input.username, domain: input.domain, displayName: input.name })
-                : null
-            return { agent: agent!, inbox }
-          })
-        )
-      })
-
-      const mintKey = (userId: string, agentId: string | null, name: string) =>
-        Effect.gen(function* () {
-          const secret = `agmx_${agentId ? "agt" : "acc"}_${randomToken(40)}`
-          const id = newId("key")
-          yield* db.use((d) =>
-            d.insert(apiKeys).values({ id, userId, agentId, name, prefix: `${secret.slice(0, 13)}…${secret.slice(-4)}`, keyHash: sha256(secret) })
-          )
-          return { id, key: secret }
-        })
-
-      const requireInbox = (principal: Principal, idOrAddress: string) =>
-        Effect.gen(function* () {
-          const key = idOrAddress.trim().toLowerCase()
-          const [row] = yield* db.use((d) =>
-            d
-              .select()
-              .from(inboxes)
-              .where(and(eq(inboxes.userId, principal.userId), key.includes("@") ? eq(inboxes.address, key) : eq(inboxes.id, idOrAddress.trim())))
-              .limit(1)
-          )
-          if (!row || !canAccessAgent(principal, row.agentId)) return yield* new NotFound({ message: "Inbox not found.", resource: "inbox" })
-          return row
-        })
-
-      const toKey = (row: typeof apiKeys.$inferSelect, agentName: string | null): typeof D.ApiKey.Type => ({
-        id: row.id,
-        name: row.name,
-        prefix: row.prefix,
-        agentId: row.agentId,
-        agentName,
-        scope: row.agentId ? "agent" : "account",
-        lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
-        createdAt: row.createdAt.toISOString()
-      })
-
-      return Agents.of({
-        list: (principal) => loadAgents(principal).pipe(Effect.map((rows) => rows.map((r) => r.agent))),
-        get: getAgent,
-        requireAgent,
-        createForUser,
-
-        create: Effect.fn("Agents.create")(function* (principal, input) {
-          yield* requireAccount(principal, "create agents")
-          const { agent, inbox } = yield* createForUser(principal.userId, input)
-          const apiKey = input.createApiKey ? (yield* mintKey(principal.userId, agent.id, `${agent.name} key`)).key : null
-          const serializedInboxes = inbox ? yield* serializeInboxes([inbox]) : []
-          return { agent: toAgent(agent, serializedInboxes), apiKey }
-        }),
-
-        update: Effect.fn("Agents.update")(function* (principal, agentId, input) {
-          const current = yield* requireAgent(principal, agentId)
-          if (principal.kind === "agent_key" && (input.sendPolicy !== undefined || input.approveAttachments !== undefined))
-            return yield* new Forbidden({ message: "An agent can't change its own send policy. Ask a human to update it in the dashboard." })
-          // Pausing is a human's off switch: an agent may pause itself but never undo a pause.
-          if (principal.kind === "agent_key" && input.status === "active" && current.status !== "active")
-            return yield* new Forbidden({ message: "This agent is paused. Only a human can resume it, from the AGMX dashboard." })
-          const webhookUrl = yield* validateWebhookUrl(input.webhookUrl)
-          const patch: Partial<typeof agents.$inferInsert> = {}
-          if (input.sendPolicy !== undefined) patch.sendPolicy = input.sendPolicy
-          if (input.approveAttachments !== undefined) patch.approveAttachments = input.approveAttachments
-          if (input.name !== undefined) patch.name = input.name.trim()
-          if (input.description !== undefined) patch.description = input.description?.trim() || null
-          if (input.color !== undefined) patch.color = input.color
-          if (input.status !== undefined) patch.status = input.status
-          if (webhookUrl !== undefined) patch.webhookUrl = webhookUrl
-          if (Object.keys(patch).length) yield* db.use((d) => d.update(agents).set(patch).where(eq(agents.id, agentId)))
-          const { webhookSecret: _secret, ...agent } = yield* getAgent(principal, agentId)
-          return agent
-        }),
-
-        remove: Effect.fn("Agents.remove")(function* (principal, agentId) {
-          yield* requireAccount(principal, "delete agents")
-          yield* requireAgent(principal, agentId)
-          yield* db.use((d) => d.delete(agents).where(eq(agents.id, agentId)))
-        }),
-
-        rotateWebhookSecret: Effect.fn("Agents.rotateWebhookSecret")(function* (principal, agentId) {
-          yield* requireAgent(principal, agentId)
-          yield* db.use((d) => d.update(agents).set({ webhookSecret: `whsec_${randomToken(32)}` }).where(eq(agents.id, agentId)))
-          return yield* getAgent(principal, agentId)
-        }),
-
-        listInboxes: (principal, agentId) =>
-          Effect.gen(function* () {
-            const scopeId = principal.agentId ?? agentId
-            const rows = yield* db.use((d) =>
-              d
-                .select()
-                .from(inboxes)
-                .where(and(eq(inboxes.userId, principal.userId), scopeId ? eq(inboxes.agentId, scopeId) : undefined))
-                .orderBy(inboxes.createdAt)
-            )
-            return yield* serializeInboxes(rows)
-          }),
-
-        getInbox: (principal, inboxId) =>
-          requireInbox(principal, inboxId).pipe(
-            Effect.flatMap((row) => serializeInboxes([row])),
-            Effect.map((rows) => rows[0]!)
-          ),
-        requireInbox,
-
-        createInbox: Effect.fn("Agents.createInbox")(function* (principal, input) {
-          const agentId = principal.agentId ?? input.agentId
-          if (!agentId) return yield* new InvalidRequest({ message: "agentId is required.", field: "agentId" })
-          yield* requireAgent(principal, agentId)
-          const row = yield* createInboxForUser(principal.userId, {
-            agentId,
-            username: input.username,
-            domain: input.domain,
-            displayName: input.displayName,
-            expiresIn: input.expiresIn,
-            maxMessages: input.maxMessages,
-            acceptFrom: input.acceptFrom
-          })
-          return toInbox(row)
-        }),
-        createInboxForUser,
-
-        updateInbox: Effect.fn("Agents.updateInbox")(function* (principal, inboxId, input) {
-          const row = yield* requireInbox(principal, inboxId)
-          if (principal.kind === "agent_key" && input.status === "active" && row.status !== "active")
-            return yield* new Forbidden({ message: "This inbox is paused or closed. Only a human can reopen it, from the AGMX dashboard." })
-          const patch: Partial<typeof inboxes.$inferInsert> = {}
-          if (input.displayName !== undefined) patch.displayName = input.displayName?.trim() || null
-          if (input.status !== undefined) patch.status = input.status
-          if (Object.keys(patch).length) yield* db.use((d) => d.update(inboxes).set(patch).where(eq(inboxes.id, row.id)))
-          const [updated] = yield* db.use((d) => d.select().from(inboxes).where(eq(inboxes.id, row.id)))
-          return (yield* serializeInboxes([updated!]))[0]!
-        }),
-
-        removeInbox: Effect.fn("Agents.removeInbox")(function* (principal, inboxId) {
-          const row = yield* requireInbox(principal, inboxId)
-          yield* db.use((d) => d.delete(inboxes).where(eq(inboxes.id, row.id)))
-        }),
-
-        listKeys: Effect.fn("Agents.listKeys")(function* (principal) {
-          yield* requireAccount(principal, "manage API keys")
-          const rows = yield* db.use((d) =>
-            d
-              .select({ key: apiKeys, agentName: agents.name })
-              .from(apiKeys)
-              .leftJoin(agents, eq(agents.id, apiKeys.agentId))
-              .where(and(eq(apiKeys.userId, principal.userId), isNull(apiKeys.revokedAt)))
-              .orderBy(desc(apiKeys.createdAt))
-          )
-          return rows.map((r) => toKey(r.key, r.agentName))
-        }),
-
-        createKey: Effect.fn("Agents.createKey")(function* (principal, input) {
-          yield* requireAccount(principal, "manage API keys")
-          const agent = input.agentId ? yield* requireAgent(principal, input.agentId) : null
-          const { id, key } = yield* mintKey(principal.userId, agent?.id ?? null, input.name.trim())
-          const [row] = yield* db.use((d) => d.select().from(apiKeys).where(eq(apiKeys.id, id)))
-          return { apiKey: toKey(row!, agent?.name ?? null), key }
-        }),
-        mintKey,
-
-        revokeKey: Effect.fn("Agents.revokeKey")(function* (principal, keyId) {
-          yield* requireAccount(principal, "manage API keys")
-          const result = yield* db.use((d) =>
-            d
-              .update(apiKeys)
-              .set({ revokedAt: new Date() })
-              .where(and(eq(apiKeys.id, keyId), eq(apiKeys.userId, principal.userId), isNull(apiKeys.revokedAt)))
-              .returning({ id: apiKeys.id })
-          )
-          if (result.length === 0) return yield* new NotFound({ message: "API key not found.", resource: "api_key" })
-        }),
-
-        listRules: Effect.fn("Agents.listRules")(function* (principal, inboxId) {
-          const inbox = yield* requireInbox(principal, inboxId)
-          const rows = yield* db.use((d) => d.select().from(inboxRules).where(eq(inboxRules.inboxId, inbox.id)).orderBy(inboxRules.position, inboxRules.createdAt))
-          return rows.map(toRule)
-        }),
-
-        createRule: Effect.fn("Agents.createRule")(function* (principal, inboxId, input) {
-          const inbox = yield* requireInbox(principal, inboxId)
-          const [existing] = yield* db.use((d) => d.select({ n: count() }).from(inboxRules).where(eq(inboxRules.inboxId, inbox.id)))
-          if ((existing?.n ?? 0) >= 50) return yield* new InvalidRequest({ message: "An inbox can have at most 50 rules." })
-          const clean = yield* validateRule(principal, input)
-          const [row] = yield* db.use((d) =>
-            d
-              .insert(inboxRules)
-              .values({
-                id: newId("rul"),
-                userId: inbox.userId,
-                inboxId: inbox.id,
-                position: input.position ?? existing?.n ?? 0,
-                field: input.field,
-                value: clean.value,
-                action: input.action,
-                target: clean.target,
-                enabled: input.enabled ?? true
-              })
-              .returning()
-          )
-          return toRule(row!)
-        }),
-
-        updateRule: Effect.fn("Agents.updateRule")(function* (principal, ruleId, input) {
-          const [current] = yield* db.use((d) => d.select().from(inboxRules).where(and(eq(inboxRules.id, ruleId), eq(inboxRules.userId, principal.userId))).limit(1))
-          if (!current) return yield* new NotFound({ message: "Rule not found.", resource: "rule" })
-          yield* requireInbox(principal, current.inboxId)
-          const merged = {
-            field: input.field ?? current.field,
-            value: input.value ?? current.value,
-            action: input.action ?? current.action,
-            target: input.target !== undefined ? input.target : current.target
-          }
-          const clean = yield* validateRule(principal, merged)
-          const [row] = yield* db.use((d) =>
-            d
-              .update(inboxRules)
-              .set({
-                field: merged.field,
-                value: clean.value,
-                action: merged.action,
-                target: clean.target,
-                ...(input.position !== undefined ? { position: input.position } : {}),
-                ...(input.enabled !== undefined ? { enabled: input.enabled } : {})
-              })
-              .where(eq(inboxRules.id, ruleId))
-              .returning()
-          )
-          return toRule(row!)
-        }),
-
-        deleteRule: Effect.fn("Agents.deleteRule")(function* (principal, ruleId) {
-          const [current] = yield* db.use((d) => d.select().from(inboxRules).where(and(eq(inboxRules.id, ruleId), eq(inboxRules.userId, principal.userId))).limit(1))
-          if (!current) return yield* new NotFound({ message: "Rule not found.", resource: "rule" })
-          yield* requireInbox(principal, current.inboxId)
-          yield* db.use((d) => d.delete(inboxRules).where(eq(inboxRules.id, ruleId)))
-        }),
-
-        authenticate: (key) =>
-          Effect.gen(function* () {
-            if (!key.startsWith("agmx_")) return null
-            const [row] = yield* db.use((d) =>
-              d
-                .select({ key: apiKeys, user: { email: user.email, role: user.role, plan: user.plan }, agentStatus: agents.status })
-                .from(apiKeys)
-                .innerJoin(user, eq(user.id, apiKeys.userId))
-                .leftJoin(agents, eq(agents.id, apiKeys.agentId))
-                .where(and(eq(apiKeys.keyHash, sha256(key)), isNull(apiKeys.revokedAt)))
-                .limit(1)
-            )
-            if (!row) return null
-            // Touch last-used at most once a minute to avoid write amplification.
-            if (!row.key.lastUsedAt || Date.now() - row.key.lastUsedAt.getTime() > 60_000) {
-              yield* db.use((d) => d.update(apiKeys).set({ lastUsedAt: new Date() }).where(eq(apiKeys.id, row.key.id)))
-            }
-            return {
-              userId: row.key.userId,
-              email: row.user.email,
-              role: row.user.role,
-              plan: row.user.plan,
-              kind: row.key.agentId ? "agent_key" : "account_key",
-              agentId: row.key.agentId,
-              apiKeyId: row.key.id
-            } satisfies Principal
-          })
-      })
+export const agentsService = {
+  requireAgent, requireInbox, mintKey,
+  list: async (p: D.Principal) => (await loadAgents(p)).map((r) => r.agent),
+  get: async (p: D.Principal, id: string): Promise<D.AgentWithSecretT> => { if (!canAccessAgent(p, id)) nf("agent"); const hit = (await loadAgents(p, id))[0] ?? nf("agent"); return { ...hit.agent, webhookSecret: hit.webhookSecret } },
+  async createForUser(userId: string, i: D.CreateAgentPayloadT, opts?: { createInbox?: boolean }) {
+    await quotaService.checkAgents(userId); const webhookUrl = checkUrl(i.webhookUrl)
+    return withTransaction(async () => {
+      const [agent] = await db().insert(agents).values({ id: newId("agt"), userId, name: i.name.trim(), description: i.description?.trim() || null, color: i.color ?? "lime", webhookUrl: webhookUrl ?? null, webhookSecret: `whsec_${randomToken(32)}`, sendPolicy: i.sendPolicy ?? "auto", approveAttachments: i.approveAttachments ?? false }).returning()
+      const inbox = opts?.createInbox || i.username !== undefined || i.domain !== undefined || i.createApiKey ? await createInboxForUser(userId, { agentId: agent!.id, username: i.username, domain: i.domain, displayName: i.name }) : null
+      return { agent: agent!, inbox }
     })
-  )
+  },
+  async create(p: D.Principal, i: D.CreateAgentPayloadT): Promise<D.CreateAgentResultT> {
+    requireAccount(p, "create agents"); const { agent, inbox } = await agentsService.createForUser(p.userId, i)
+    return { agent: toAgent(agent, inbox ? [toInbox(inbox)] : []), apiKey: i.createApiKey ? (await mintKey(p.userId, agent.id, `${agent.name} key`)).key : null }
+  },
+  async update(p: D.Principal, id: string, i: D.UpdateAgentPayloadT): Promise<D.AgentT> {
+    const cur = await requireAgent(p, id)
+    if (p.kind === "agent_key" && (i.sendPolicy !== undefined || i.approveAttachments !== undefined)) forb("Agent can't change send policy.")
+    if (p.kind === "agent_key" && i.status === "active" && cur.status !== "active") forb("Only a human can resume a paused agent.")
+    const webhookUrl = checkUrl(i.webhookUrl), patch: Partial<typeof agents.$inferInsert> = {}
+    for (const k of ["sendPolicy", "approveAttachments", "color", "status"] as const) if (i[k] !== undefined) (patch as any)[k] = i[k]
+    if (i.name !== undefined) patch.name = i.name.trim()
+    if (i.description !== undefined) patch.description = i.description?.trim() || null
+    if (webhookUrl !== undefined) patch.webhookUrl = webhookUrl
+    if (Object.keys(patch).length) await db().update(agents).set(patch).where(eq(agents.id, id))
+    const { webhookSecret: _, ...agent } = await agentsService.get(p, id); return agent
+  },
+  async remove(p: D.Principal, id: string) { requireAccount(p, "delete agents"); await requireAgent(p, id); await db().delete(agents).where(eq(agents.id, id)) },
+  async rotateWebhookSecret(p: D.Principal, id: string) { await requireAgent(p, id); await db().update(agents).set({ webhookSecret: `whsec_${randomToken(32)}` }).where(eq(agents.id, id)); return agentsService.get(p, id) },
+  async listInboxes(p: D.Principal, agentId?: string) { const s = p.agentId ?? agentId; return (await db().select().from(inboxes).where(and(eq(inboxes.userId, p.userId), s ? eq(inboxes.agentId, s) : undefined)).orderBy(inboxes.createdAt)).map(toInbox) },
+  getInbox: async (p: D.Principal, id: string) => toInbox(await requireInbox(p, id)),
+  async createInbox(p: D.Principal, i: D.CreateInboxPayloadT) { const agentId = p.agentId ?? i.agentId; if (!agentId) inv("agentId is required.", "agentId"); await requireAgent(p, agentId!); return toInbox(await createInboxForUser(p.userId, { ...i, agentId: agentId! })) },
+  async updateInbox(p: D.Principal, id: string, i: D.UpdateInboxPayloadT) {
+    const r = await requireInbox(p, id)
+    if (p.kind === "agent_key" && i.status === "active" && r.status !== "active") forb("Only a human can reopen this inbox.")
+    const patch: Partial<typeof inboxes.$inferInsert> = {}
+    if (i.displayName !== undefined) patch.displayName = i.displayName?.trim() || null
+    if (i.status !== undefined) patch.status = i.status
+    return toInbox(Object.keys(patch).length ? (await db().update(inboxes).set(patch).where(eq(inboxes.id, r.id)).returning())[0]! : r)
+  },
+  async removeInbox(p: D.Principal, id: string) { const r = await requireInbox(p, id); await db().delete(inboxes).where(eq(inboxes.id, r.id)) },
+  async listKeys(p: D.Principal) { requireAccount(p, "manage API keys"); return (await db().select({ key: apiKeys, agentName: agents.name }).from(apiKeys).leftJoin(agents, eq(agents.id, apiKeys.agentId)).where(and(eq(apiKeys.userId, p.userId), isNull(apiKeys.revokedAt))).orderBy(desc(apiKeys.createdAt))).map((r) => toKey(r.key, r.agentName)) },
+  async createKey(p: D.Principal, i: D.CreateApiKeyPayloadT): Promise<D.CreatedApiKeyT> { requireAccount(p, "manage API keys"); const a = i.agentId ? await requireAgent(p, i.agentId) : null; const { key, row } = await mintKey(p.userId, a?.id ?? null, i.name.trim()); return { apiKey: toKey(row, a?.name ?? null), key } },
+  async revokeKey(p: D.Principal, id: string) { requireAccount(p, "manage API keys"); if (!(await db().update(apiKeys).set({ revokedAt: new Date() }).where(and(eq(apiKeys.id, id), eq(apiKeys.userId, p.userId), isNull(apiKeys.revokedAt))).returning({ id: apiKeys.id })).length) nf("api_key", "API key") },
+  async listRules(p: D.Principal, inboxId: string) { const ib = await requireInbox(p, inboxId); return (await db().select().from(inboxRules).where(eq(inboxRules.inboxId, ib.id)).orderBy(inboxRules.position, inboxRules.createdAt)).map(toRule) },
+  async createRule(p: D.Principal, inboxId: string, i: D.CreateRulePayloadT) {
+    const ib = await requireInbox(p, inboxId), [ex] = await db().select({ n: count() }).from(inboxRules).where(eq(inboxRules.inboxId, ib.id))
+    if ((ex?.n ?? 0) >= 50) inv("Max 50 rules per inbox.")
+    const clean = validateRule(p, i)
+    return toRule((await db().insert(inboxRules).values({ id: newId("rul"), userId: ib.userId, inboxId: ib.id, position: i.position ?? ex?.n ?? 0, field: i.field, value: clean.value, action: i.action, target: clean.target, enabled: i.enabled ?? true }).returning())[0]!)
+  },
+  async updateRule(p: D.Principal, id: string, i: D.UpdateRulePayloadT) {
+    const cur = await requireRule(p, id), m = { field: i.field ?? cur.field, value: i.value ?? cur.value, action: i.action ?? cur.action, target: i.target !== undefined ? i.target : cur.target }, clean = validateRule(p, m)
+    return toRule((await db().update(inboxRules).set({ field: m.field, value: clean.value, action: m.action, target: clean.target, ...(i.position !== undefined ? { position: i.position } : {}), ...(i.enabled !== undefined ? { enabled: i.enabled } : {}) }).where(eq(inboxRules.id, id)).returning())[0]!)
+  },
+  async deleteRule(p: D.Principal, id: string) { await requireRule(p, id); await db().delete(inboxRules).where(eq(inboxRules.id, id)) },
+  async authenticate(key: string): Promise<D.Principal | null> {
+    if (!key.startsWith("agmx_")) return null
+    const [r] = await sqlClient<{ id: string; user_id: string; agent_id: string | null; last_used_at: Date | null; email: string; role: string; plan: string }[]>`select k.id, k.user_id, k.agent_id, k.last_used_at, u.email, u.role, u.plan from api_keys k join "user" u on u.id = k.user_id where k.key_hash = ${sha256(key)} and k.revoked_at is null limit 1`
+    if (!r) return null
+    const now = Date.now(), touched = lastUsedTouch.get(r.id) ?? (r.last_used_at?.getTime() ?? 0)
+    if (now - touched > 60_000) { lastUsedTouch.set(r.id, now); if (lastUsedTouch.size > 10_000) lastUsedTouch.clear(); void sqlClient`update api_keys set last_used_at = now() where id = ${r.id}`.catch(() => {}) }
+    return { userId: r.user_id, email: r.email, role: r.role, plan: r.plan, kind: r.agent_id ? "agent_key" : "account_key", agentId: r.agent_id, apiKeyId: r.id }
+  }
 }
+export const Agents = serviceTag("agmx/services/Agents", { mintKey: (u: string, a: string | null, n: string) => thunk(() => mintKey(u, a, n)), authenticate: (k: string) => thunk(() => agentsService.authenticate(k)) })
