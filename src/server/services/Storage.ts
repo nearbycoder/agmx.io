@@ -1,9 +1,5 @@
-import { DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3"
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner"
-import { Context, Effect, Layer } from "effect"
 import { env } from "../env"
 
-/** RFC 5987 Content-Disposition value with a safe ASCII fallback. */
 export const contentDisposition = (filename: string, inline: boolean) => {
   const clean = filename.replace(/[\r\n\0]+/g, " ").trim() || "attachment"
   const fallback = clean.replace(/["\\]/g, "_").replace(/[^\x20-\x7e]/g, "_")
@@ -11,91 +7,40 @@ export const contentDisposition = (filename: string, inline: boolean) => {
   return `${inline ? "inline" : "attachment"}; filename="${fallback}"; filename*=UTF-8''${encoded}`
 }
 
-/**
- * Attachment byte storage. With the `s3` driver files live in an S3-compatible
- * bucket and are downloaded through short-lived signed URLs, so large files
- * never pass through (or bloat) the app or the database. The `db` driver keeps
- * bytes in Postgres for zero-config local development.
- */
-export class Storage extends Context.Service<Storage, {
-  readonly driver: "s3" | "db"
-  /** Store bytes. Returns the object key, or null when the caller should keep bytes in the database. */
-  put(key: string, body: Buffer, contentType: string): Effect.Effect<string | null>
-  get(key: string): Effect.Effect<Buffer>
-  remove(keys: ReadonlyArray<string>): Effect.Effect<void>
-  /** A signed GET URL valid for a few minutes, with download headers baked in. */
-  signedUrl(key: string, options: { filename: string; contentType: string; inline: boolean }): Effect.Effect<string>
-}>()("agmx/services/Storage") {
-  static readonly layerDb = Layer.succeed(Storage)({
-    driver: "db",
-    put: () => Effect.succeed(null),
-    get: () => Effect.die(new Error("Database storage has no object keys")),
-    remove: () => Effect.void,
-    signedUrl: () => Effect.die(new Error("Database storage has no object keys"))
-  })
-
-  static readonly layerS3 = Layer.sync(Storage)(() => {
-    const bucket = env.storage.bucket
+type S3 = { client: import("@aws-sdk/client-s3").S3Client; signer: import("@aws-sdk/client-s3").S3Client; bucket: string; sdk: typeof import("@aws-sdk/client-s3"); presigner: typeof import("@aws-sdk/s3-request-presigner") }
+let s3p: Promise<S3> | null = null
+const getS3 = (): Promise<S3> => {
+  if (env.storage.driver !== "s3") throw new Error("Database storage has no object keys")
+  return (s3p ??= (async () => {
+    const { bucket, endpoint, publicEndpoint, forcePathStyle, region, accessKeyId, secretAccessKey } = env.storage
     if (!bucket) throw new Error("ATTACHMENT_STORAGE=s3 requires STORAGE_BUCKET")
-    const makeClient = (endpoint: string | undefined) =>
-      new S3Client({
-        region: env.storage.endpoint ? (env.storage.forcePathStyle ? env.storage.region : "auto") : env.storage.region,
-        endpoint,
-        // MinIO/RustFS and other self-hosted servers usually need bucket-in-path URLs.
-        forcePathStyle: env.storage.forcePathStyle,
-        credentials:
-          env.storage.accessKeyId && env.storage.secretAccessKey
-            ? { accessKeyId: env.storage.accessKeyId, secretAccessKey: env.storage.secretAccessKey }
-            : undefined
-      })
-    const client = makeClient(env.storage.endpoint)
-    // Signed URLs are opened by the browser, which may reach storage at a different address
-    // than the app does (e.g. http://localhost:9000 vs http://s3:9000 inside Docker).
-    const signer = env.storage.publicEndpoint ? makeClient(env.storage.publicEndpoint) : client
-    const attempt = <A>(label: string, f: () => Promise<A>) =>
-      Effect.tryPromise({ try: f, catch: (cause) => cause }).pipe(
-        Effect.retry({ times: 2 }),
-        Effect.orDie,
-        Effect.withSpan(`storage.${label}`)
-      )
-    return Storage.of({
-      driver: "s3",
-      put: (key, body, contentType) =>
-        attempt("put", () => client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }))).pipe(
-          Effect.as(key)
-        ),
-      get: (key) =>
-        attempt("get", async () => {
-          const object = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }))
-          return Buffer.from(await object.Body!.transformToByteArray())
-        }),
-      remove: (keys) =>
-        keys.length === 0
-          ? Effect.void
-          : Effect.forEach(
-              Array.from({ length: Math.ceil(keys.length / 1000) }, (_, i) => keys.slice(i * 1000, i * 1000 + 1000)),
-              (chunk) =>
-                attempt("remove", () =>
-                  client.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: chunk.map((Key) => ({ Key })), Quiet: true } }))
-                ),
-              { discard: true }
-            ),
-      signedUrl: (key, { filename, contentType, inline }) =>
-        attempt("sign", () =>
-          getSignedUrl(
-            signer,
-            new GetObjectCommand({
-              Bucket: bucket,
-              Key: key,
-              ResponseContentType: contentType,
-              ResponseContentDisposition: contentDisposition(filename, inline),
-              ResponseCacheControl: "private, max-age=300"
-            }),
-            { expiresIn: 300 }
-          )
-        )
-    })
-  })
+    const [sdk, presigner] = await Promise.all([import("@aws-sdk/client-s3"), import("@aws-sdk/s3-request-presigner")])
+    const mk = (ep?: string) => new sdk.S3Client({ region: endpoint ? (forcePathStyle ? region : "auto") : region, endpoint: ep, forcePathStyle, credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey } : undefined })
+    const client = mk(endpoint)
+    return { client, signer: publicEndpoint ? mk(publicEndpoint) : client, bucket, sdk, presigner }
+  })())
+}
+const retry = async <A>(f: () => Promise<A>) => { for (let i = 0; ; i++) try { return await f() } catch (e) { if (i >= 2) throw e } }
 
-  static readonly layer = env.storage.driver === "s3" ? Storage.layerS3 : Storage.layerDb
+export const storage = {
+  driver: env.storage.driver,
+  async put(Key: string, Body: Buffer, ContentType: string) {
+    if (env.storage.driver !== "s3") return null
+    const { client, bucket: Bucket, sdk } = await getS3()
+    await retry(() => client.send(new sdk.PutObjectCommand({ Bucket, Key, Body, ContentType })))
+    return Key
+  },
+  async get(Key: string) {
+    const { client, bucket: Bucket, sdk } = await getS3()
+    return retry(async () => Buffer.from(await (await client.send(new sdk.GetObjectCommand({ Bucket, Key }))).Body!.transformToByteArray()))
+  },
+  async remove(keys: ReadonlyArray<string>) {
+    if (env.storage.driver !== "s3" || !keys.length) return
+    const { client, bucket: Bucket, sdk } = await getS3()
+    for (let i = 0; i < keys.length; i += 1000) await retry(() => client.send(new sdk.DeleteObjectsCommand({ Bucket, Delete: { Objects: keys.slice(i, i + 1000).map((Key) => ({ Key })), Quiet: true } })))
+  },
+  async signedUrl(Key: string, o: { filename: string; contentType: string; inline: boolean }) {
+    const { signer, bucket: Bucket, sdk, presigner } = await getS3()
+    return retry(() => presigner.getSignedUrl(signer, new sdk.GetObjectCommand({ Bucket, Key, ResponseContentType: o.contentType, ResponseContentDisposition: contentDisposition(o.filename, o.inline), ResponseCacheControl: "private, max-age=300" }), { expiresIn: 300 }))
+  }
 }

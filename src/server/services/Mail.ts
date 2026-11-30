@@ -1,1703 +1,480 @@
-import { and, asc, count, desc, eq, gt, ilike, inArray, lt, lte, notInArray, or, sql, type SQL } from "drizzle-orm"
-import { Context, Effect, Layer, PubSub, Schedule } from "effect"
-import type { Principal } from "~/shared/api/Authorization"
+import { and, asc, count, desc, eq, gt, ilike, inArray, lte, or, sql, type SQL } from "drizzle-orm"
 import type * as D from "~/shared/api/domain"
-import { Conflict, DeliveryFailed, Forbidden, InvalidRequest, NotFound, QuotaExceeded } from "~/shared/api/errors"
+import { Conflict, Forbidden, InvalidRequest, NotFound } from "~/shared/api/errors"
 import { formatAddress, parseAddressList, subjectKey, type ParsedAddress } from "~/shared/address"
-import { agents, attachments, inboxes, inboxRules, messages, suppressions, threads, type Address, type Verdicts } from "../db/schema"
-import type { AgentRow, InboxRow, MessageRow } from "../db/types"
+import { agents, attachments, inboxes, inboxRules, messages, suppressions, threads, usageDaily, user, type Address, type AgentRow, type InboxRow, type MessageRow, type Verdicts } from "../db/schema"
 import { env } from "../env"
-import { newId } from "../ids"
-import { composeMime, escapeHtml, htmlToText, makeSnippet, quoteText } from "../mail/compose"
-import { attachmentText, isCalendar } from "../mail/attachment-text"
-import { extract } from "../mail/extract"
+import { composeMime, escapeHtml, htmlToText, makeSnippet, parseMime, quoteText, type ParsedEmail } from "../mail/compose"
+import { attachmentText, extract, isCalendar } from "../mail/extract"
 import { analyzeSecurity, senderAuthentication, withholdSensitive, withSenderAuth } from "../mail/security"
-import { parseMime, type ParsedEmail } from "../mail/parse"
-import { toMessage, toMessageSummary, toThread } from "../serialize"
-import { Agents } from "./Agents"
-import { canAccessAgent, requireAccount } from "./access"
-import { Db } from "./Db"
-import { Events } from "./Events"
-import { MailTransport } from "./MailTransport"
-import { Quota } from "./Quota"
-import { Reputation } from "./Reputation"
-import { Storage } from "./Storage"
-import { Webhooks } from "./Webhooks"
+import { mailTransport } from "../system-mail"
+import { agentsService } from "./Agents"
+import { canAccessAgent, conf, currentDb as db, events, forb, inv, iso, newId, nf, requireAccount, serviceTag, sqlClient, thunk, toMessage, toMessageSummary, toThread, useUnique, withTransaction, type AttachmentMetaRow } from "./Db"
+import { quotaService, utcMonthStart } from "./Quota"
+import { reputationService } from "./Reputation"
+import { storage } from "./Storage"
+import { webhooksService, type WebhookEvent } from "./Webhooks"
 
-export interface ListFilters {
-  inboxId?: string | undefined
-  agentId?: string | undefined
-  threadId?: string | undefined
-  direction?: "inbound" | "outbound" | undefined
-  folder?: "inbox" | "sent" | "starred" | "archived" | "spam" | "drafts" | "scheduled" | "pending" | "all" | undefined
-  unread?: "true" | "false" | undefined
-  q?: string | undefined
-  since?: string | undefined
-  limit?: number | undefined
-  cursor?: string | undefined
-}
-
-const attachmentMetaColumns = {
-  id: attachments.id,
-  messageId: attachments.messageId,
-  filename: attachments.filename,
-  contentType: attachments.contentType,
-  size: attachments.size,
-  contentId: attachments.contentId,
-  inline: attachments.inline,
-  extractedText: attachments.extractedText
-}
-
-const encodeCursor = (row: { createdAt: Date; id: string }) => Buffer.from(`${row.createdAt.toISOString()}|${row.id}`).toString("base64url")
-const decodeCursor = (cursor: string) => {
-  const [ts, id] = Buffer.from(cursor, "base64url").toString("utf8").split("|")
-  const date = new Date(ts ?? "")
-  return id && !Number.isNaN(date.getTime()) ? { createdAt: date, id } : null
-}
-
-const sesMessageIdDomain = () => (env.aws.region === "us-east-1" ? "email.amazonses.com" : `${env.aws.region}.amazonses.com`)
-const providerIdFromMessageId = (messageId: string) => {
-  const match = messageId.match(/^<([^@>]+)@[a-z0-9.-]*amazonses\.com>$/i)
-  return match ? match[1]! : null
-}
-
-/** An auto-responder's reply (vacation notices and the like), as opposed to automated mail such as sign-in codes. */
-const isAutoReply = (headers: Record<string, string>) =>
-  /^auto-replied/i.test(headers["auto-submitted"] ?? "") || /auto_reply/i.test(headers["precedence"] ?? "")
-
-/** Forward rules stamp each copy with how many rules it has been through, so two inboxes can't forward to each other forever. */
-const FORWARD_HOPS_HEADER = "x-agmx-forward-hops"
-const MAX_FORWARD_HOPS = 3
-const forwardHops = (headers: Record<string, string>) => {
-  const n = Number.parseInt(headers[FORWARD_HOPS_HEADER] ?? "0", 10)
-  return Number.isFinite(n) && n > 0 ? n : 0
-}
-
-/** Headers a caller may not set: they're ours to write, or would let a sender misrepresent the message. */
-const RESERVED_HEADERS = new Set([
-  "from", "sender", "to", "cc", "bcc", "reply-to", "subject", "date", "message-id", "in-reply-to", "references",
-  "return-path", "received", "dkim-signature", "authentication-results", "mime-version", "content-type",
-  "content-transfer-encoding", "content-disposition", "x-mailer", FORWARD_HOPS_HEADER, "x-ses-configuration-set"
-])
-const MAX_ATTACHMENTS = 25
-/** A message stuck in `sending` this long was interrupted (crash or redeploy) and is recovered by the worker. */
-const SENDING_TIMEOUT_MINUTES = 15
-
-/** Outbound lifecycle. Only `sending` and later are real, delivered (or attempted) mail. */
+export interface ListFilters { inboxId?: string; agentId?: string; threadId?: string; direction?: "inbound" | "outbound"; folder?: D.FolderT; unread?: "true" | "false"; q?: string; since?: string; limit?: number; cursor?: string }
 export type OutboundStatus = "draft" | "scheduled" | "pending_approval" | "rejected" | "sending" | "sent" | "delivered" | "bounced" | "complained" | "failed"
-/** Statuses hidden from thread counts and the normal mail views. */
-export const UNSENT_STATUSES = ["draft", "scheduled", "pending_approval", "rejected"] as const
-const DELIVERED_STATUSES = ["sent", "delivered"] as const
+export interface OutgoingInput { from?: string; to?: D.RecipientsT; cc?: D.RecipientsT; bcc?: D.RecipientsT; replyTo?: D.RecipientsT; subject?: string; text?: string; html?: string; attachments?: ReadonlyArray<{ filename: string; contentType?: string; content: string | Buffer }>; headers?: Record<string, string>; labels?: ReadonlyArray<string>; sendAt?: string; idempotencyKey?: string }
+interface SendCtx { inbox?: InboxRow; threadId?: string; inReplyTo?: string | null; references?: string[]; idempotencyKey?: string; trustedHeaders?: Record<string, string> }
+interface LookupMatch { inbox: InboxRow; agentStatus: string; webhookUrl: string | null; plan: string; receivedThisMonth: number; tag: string | null }
 
-export interface OutgoingInput {
-  from?: string | undefined
-  to?: ReadonlyArray<string> | string | undefined
-  cc?: ReadonlyArray<string> | string | undefined
-  bcc?: ReadonlyArray<string> | string | undefined
-  replyTo?: ReadonlyArray<string> | string | undefined
-  subject?: string | undefined
-  text?: string | undefined
-  html?: string | undefined
-  attachments?: ReadonlyArray<{ filename: string; contentType?: string | undefined; content: string | Buffer }> | undefined
-  headers?: Record<string, string> | undefined
-  labels?: ReadonlyArray<string> | undefined
-  sendAt?: string | undefined
+const UNSENT = new Set(["draft", "scheduled", "pending_approval", "rejected"]), NS = "'draft','scheduled','pending_approval','rejected'"
+const SUM_SQL = 'id, inbox_id, thread_id, direction, status, from_name, from_address, "to", cc, subject, snippet, extracted, security, send_at, held_reason, labels, is_read, is_starred, is_archived, is_spam, attachment_count, created_at'
+const ATT_JSON = `case when m.attachment_count = 0 then '[]'::json else coalesce((select json_agg(json_build_object('id', a.id, 'filename', a.filename, 'contentType', a.content_type, 'size', a.size, 'inline', a.inline, 'contentId', a.content_id, 'extractedText', a.extracted_text)) from attachments a where a.message_id = m.id), '[]'::json) end`
+const GET_MSG_SQL = `select m.*, ${ATT_JSON} as atts from messages m where m.id = $1 and m.user_id = $2 and ($3::text is null or exists (select 1 from inboxes i where i.id = m.inbox_id and i.agent_id = $3)) limit 1`
+const GET_THR_SQL = `select t.*, coalesce((select json_agg(to_jsonb(m) || jsonb_build_object('atts', ${ATT_JSON}) order by m.created_at asc) from messages m where m.thread_id = t.id), '[]'::json) as msgs from threads t where t.id = $1 and t.user_id = $2 and ($3::text is null or exists (select 1 from inboxes i where i.id = t.inbox_id and i.agent_id = $3)) limit 1`
+const RESERVED_HDR = new Set("from,sender,to,cc,bcc,reply-to,subject,date,message-id,in-reply-to,references,return-path,received,dkim-signature,authentication-results,mime-version,content-type,content-transfer-encoding,content-disposition,x-mailer,x-agmx-forward-hops,x-ses-configuration-set".split(","))
+const FOLDER_W: Record<string, string> = { inbox: `direction = 'inbound' and is_archived = false and is_spam = false and status not in (${NS})`, sent: `direction = 'outbound' and status not in (${NS})`, drafts: `status = 'draft'`, scheduled: `status = 'scheduled'`, pending: `status in ('pending_approval','rejected')`, starred: `is_starred = true and status not in (${NS})`, archived: `is_archived = true and status not in (${NS})`, spam: `is_spam = true and status not in (${NS})`, all: `status not in (${NS})` }
+
+const bLen = (s?: string | null) => Buffer.byteLength(s ?? ""), normA = (l: Address[]) => l.map((a) => ({ name: a.name ?? null, address: a.address }))
+const encCur = (r: any) => Buffer.from(`${iso(r.createdAt ?? r.created_at ?? r.lastMessageAt ?? r.last_message_at)}|${r.id}`).toString("base64url")
+const decCur = (c: string) => { const [ts, id] = Buffer.from(c, "base64url").toString("utf8").split("|"), d = new Date(ts ?? ""); return id && !Number.isNaN(d.getTime()) ? { at: d.toISOString(), id } : null }
+const escLike = (v: string) => v.replace(/[\\%_]/g, "\\$&"), cleanSubj = (s?: string) => (s ?? "").replace(/[\r\n]+/g, " ").trim()
+const hasBytes = (r: { content: Buffer | null; storageKey: string | null }) => r.content !== null || r.storageKey !== null
+const scopeCond = (p: D.Principal): SQL => p.agentId ? and(eq(messages.userId, p.userId), inArray(messages.inboxId, sql`(select ${inboxes.id} from ${inboxes} where ${inboxes.agentId} = ${p.agentId})`))! : eq(messages.userId, p.userId)
+const canSendErr = (i: InboxRow, a: AgentRow) => a.sendingPausedAt ? `Sending is paused for ${a.name}: ${a.sendingPausedReason ?? "paused."}` : i.status !== "active" || a.status !== "active" ? (i.status === "closed" ? `${i.address} is closed.` : `${i.address} is paused.`) : null
+const assertCanSend = (i: InboxRow, a: AgentRow) => { const m = canSendErr(i, a); if (m) forb(m) }
+const pub = (type: "message.received" | "message.sent" | "message.updated" | "message.deleted" | "message.status", r: { userId: string; inboxId: string; id: string; threadId: string }) => events.publish({ type, userId: r.userId, inboxId: r.inboxId, messageId: r.id, threadId: r.threadId })
+const loadAtts = (ids: ReadonlyArray<string>): Promise<AttachmentMetaRow[]> => ids.length ? db().select({ id: attachments.id, messageId: attachments.messageId, filename: attachments.filename, contentType: attachments.contentType, size: attachments.size, contentId: attachments.contentId, inline: attachments.inline, extractedText: attachments.extractedText }).from(attachments).where(inArray(attachments.messageId, [...ids])) : Promise.resolve([])
+const loadAttFiles = async (mid: string, n: number) => !n ? [] : Promise.all((await db().select({ filename: attachments.filename, contentType: attachments.contentType, content: attachments.content, storageKey: attachments.storageKey }).from(attachments).where(eq(attachments.messageId, mid))).filter(hasBytes).map(async (f) => ({ filename: f.filename, contentType: f.contentType, content: f.content ?? await storage.get(f.storageKey!) })))
+const fullMsg = async (r: MessageRow, known?: ReadonlyArray<AttachmentMetaRow>): Promise<D.MessageT> => toMessage(r, known ?? (r.attachmentCount ? await loadAtts([r.id]) : []))
+const loadInboxAgent = async (inboxId: string) => (await db().select({ inbox: inboxes, agent: agents, plan: user.plan }).from(inboxes).innerJoin(agents, eq(agents.id, inboxes.agentId)).innerJoin(user, eq(user.id, inboxes.userId)).where(eq(inboxes.id, inboxId)).limit(1))[0] ?? null
+const hook = (ib: Pick<InboxRow, "id" | "address" | "agentId" | "userId">, url: string | null, ev: WebhookEvent, row: MessageRow, extra?: Record<string, unknown>, n?: number) => webhooksService.enqueue(ib.agentId, ev, { inbox: { id: ib.id, address: ib.address }, message: toMessageSummary(row, n), ...extra }, undefined, { url, userId: ib.userId })
+const requireMsg = async (p: D.Principal, id: string): Promise<MessageRow> => (await db().select().from(messages).where(and(eq(messages.id, id), scopeCond(p))).limit(1))[0] ?? nf("message")
+const requireOut = async (p: D.Principal, id: string, st: ReadonlyArray<OutboundStatus>, what: string) => { const r = await requireMsg(p, id); if (r.direction !== "outbound" || !st.includes(r.status as OutboundStatus)) conf(`Message is ${r.status.replace("_", " ")}, can't be ${what}.`); return r }
+const setMsg = (id: string, set: Partial<typeof messages.$inferInsert>) => db().update(messages).set(set).where(eq(messages.id, id))
+const transition = async (id: string, from: ReadonlyArray<OutboundStatus>, set: Partial<typeof messages.$inferInsert>) => (await db().update(messages).set(set).where(and(eq(messages.id, id), inArray(messages.status, [...from]))).returning())[0] ?? null
+const getInbox = async (id: string) => (await db().select().from(inboxes).where(eq(inboxes.id, id)).limit(1))[0]
+
+const refreshThread = async (tid: string) => {
+  const d = db(), all = await d.select({ status: messages.status, direction: messages.direction, isRead: messages.isRead, isSpam: messages.isSpam, fromAddress: messages.fromAddress, fromName: messages.fromName, to: messages.to, snippet: messages.snippet, createdAt: messages.createdAt }).from(messages).where(eq(messages.threadId, tid)).orderBy(asc(messages.createdAt))
+  if (!all.length) return void (await d.delete(threads).where(eq(threads.id, tid)))
+  const rows = all.filter((r) => !UNSENT.has(r.status))
+  if (!rows.length) return void (await d.update(threads).set({ messageCount: 0, unreadCount: 0 }).where(eq(threads.id, tid)))
+  const parts = new Map<string, Address>(); let unreadCount = 0
+  for (const r of rows) { if (r.direction === "inbound" && !r.isRead && !r.isSpam) unreadCount++; parts.set(r.fromAddress, { name: r.fromName, address: r.fromAddress }); for (const t of r.to) if (!parts.has(t.address)) parts.set(t.address, t) }
+  const last = rows[rows.length - 1]!
+  await d.update(threads).set({ messageCount: rows.length, unreadCount, snippet: last.snippet, lastMessageAt: last.createdAt, participants: [...parts.values()].slice(0, 20) }).where(eq(threads.id, tid))
 }
 
-interface SendContext {
-  inbox?: InboxRow
-  threadId?: string
-  inReplyTo?: string | null
-  references?: Array<string>
-  idempotencyKey?: string | undefined
-  /** Headers AGMX itself adds (forward rules); these bypass the reserved-header check. */
-  trustedHeaders?: Record<string, string>
+const prepareAtts = async (uid: string, mid: string, files: ReadonlyArray<{ filename: string; contentType: string; content: Buffer; contentId?: string | null; inline?: boolean; extractedText?: string | null; quarantined?: boolean }>) => {
+  if (!files.length) return { rows: [] as (typeof attachments.$inferInsert)[], cleanup: async () => {} }
+  const rows = await Promise.all(files.map(async (f) => { const id = newId("att"), storageKey = f.quarantined ? null : await storage.put(`attachments/${uid}/${mid}/${id}`, f.content, f.contentType); return { id, userId: uid, messageId: mid, filename: f.filename, contentType: f.contentType, size: f.content.byteLength, contentId: f.contentId ?? null, inline: f.inline ?? false, content: storageKey || f.quarantined ? null : f.content, storageKey, extractedText: f.extractedText ?? null } }))
+  return { rows, cleanup: () => storage.remove(rows.flatMap((r) => (r.storageKey ? [r.storageKey] : []))) }
+}
+const decodeFiles = (list: OutgoingInput["attachments"]) => (list ?? []).map((a) => {
+  const content = typeof a.content === "string" ? Buffer.from(a.content, "base64") : a.content
+  if (!content.byteLength && typeof a.content === "string" && a.content.length) inv(`Invalid base64: ${a.filename}`, "attachments")
+  return { filename: a.filename.replace(/[\r\n"]/g, "_"), contentType: a.contentType || "application/octet-stream", content }
+})
+const parseSendAt = (v?: string): Date | null => {
+  if (!v) return null; const d = new Date(v)
+  if (Number.isNaN(d.getTime())) inv("Invalid sendAt.", "sendAt")
+  if (d.getTime() > Date.now() + 30 * 86_400_000) inv("sendAt max 30 days ahead.", "sendAt")
+  return d.getTime() <= Date.now() + 5_000 ? null : d
+}
+const cleanHeaders = (input?: Record<string, string>, trusted?: Record<string, string>) => {
+  const entries = Object.entries(input ?? {}), out: Record<string, string> = {}
+  if (entries.length > 20) inv("Max 20 headers.", "headers")
+  for (const [n, v] of entries) {
+    const k = n.trim()
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(k)) inv(`Invalid header "${n}".`, "headers")
+    if (RESERVED_HDR.has(k.toLowerCase())) inv(`Reserved header ${k}.`, "headers")
+    if (v.length > 998 || /[\r\n]/.test(v)) inv(`Header ${k} too long or multiline.`, "headers")
+    out[k] = v
+  }
+  return trusted ? { ...out, ...trusted } : out
+}
+const parseRecipients = (i: Pick<OutgoingInput, "to" | "cc" | "bcc" | "replyTo">) => {
+  const to = parseAddressList(i.to), cc = parseAddressList(i.cc), bcc = parseAddressList(i.bcc), replyTo = parseAddressList(i.replyTo)
+  const bad = [...to.invalid, ...cc.invalid, ...bcc.invalid, ...replyTo.invalid]
+  if (bad.length) inv(`Invalid address: ${bad.join(", ")}`, "to")
+  return { to: to.valid, cc: cc.valid, bcc: bcc.valid, replyTo: replyTo.valid }
+}
+const suppressedAmong = (addrs: ReadonlyArray<string>) => addrs.length ? db().select({ address: suppressions.address, reason: suppressions.reason }).from(suppressions).where(inArray(sql`lower(${suppressions.address})`, [...addrs])) : Promise.resolve([])
+const assertSendable = async (r: { to: ParsedAddress[]; cc: ParsedAddress[]; bcc: ParsedAddress[] }, body: { text: string | null; html: string | null; attachmentCount: number }) => {
+  const all = [...r.to, ...r.cc, ...r.bcc]
+  if (!all.length) inv("Add a recipient.", "to")
+  if (all.length > 50) inv("Max 50 recipients.", "to")
+  if (!body.text?.trim() && !body.html?.trim() && !body.attachmentCount) inv("Provide text, html or an attachment.", "text")
+  const sup = await suppressedAmong(all.map((a) => a.address))
+  if (sup.length) inv(`Suppressed: ${sup.map((s) => `${s.address} (${s.reason})`).join(", ")}`, "to")
+  return all
+}
+const approvalReason = async (p: D.Principal, agent: AgentRow, inbox: InboxRow, recips: ReadonlyArray<string>, hasAtts: boolean) => {
+  if (p.kind !== "agent_key") return null
+  if (agent.sendPolicy === "all") return "This agent's send policy requires approval for every message."
+  if (agent.approveAttachments && hasAtts) return "Requires approval for attachments."
+  if (agent.sendPolicy === "first_contact") for (const a of recips) {
+    const hit = await db().select({ id: messages.id }).from(messages).where(and(eq(messages.inboxId, inbox.id), or(and(eq(messages.direction, "inbound"), eq(messages.fromAddress, a)), and(eq(messages.direction, "outbound"), inArray(messages.status, ["sent", "delivered"]), or(sql`${messages.to} @> ${JSON.stringify([{ address: a }])}::jsonb`, sql`${messages.cc} @> ${JSON.stringify([{ address: a }])}::jsonb`, sql`${messages.bcc} @> ${JSON.stringify([{ address: a }])}::jsonb`))))).limit(1)
+    if (!hit.length) return `${a} hasn't exchanged mail with ${inbox.address} before.`
+  }
+  return null
+}
+const canSeeMsg = async (p: D.Principal, r: MessageRow) => r.userId === p.userId && (!p.agentId || (await db().select({ agentId: inboxes.agentId }).from(inboxes).where(eq(inboxes.id, r.inboxId)).limit(1))[0]?.agentId === p.agentId)
+const resolveSender = async (p: D.Principal, from?: string): Promise<InboxRow> => {
+  if (from) return agentsService.requireInbox(p, (/<([^>]+)>/.exec(from)?.[1] ?? from).trim())
+  if (p.agentId) { const rows = await db().select().from(inboxes).where(eq(inboxes.agentId, p.agentId)).limit(2); if (rows.length === 1) return rows[0]!; if (!rows.length) inv("Agent has no inbox.", "from") }
+  return inv("`from` is required.", "from")
 }
 
-type SendError = QuotaExceeded | InvalidRequest | NotFound | Forbidden | DeliveryFailed | Conflict
-type DraftInput = typeof D.DraftPayload.Type
-
-export class Mail extends Context.Service<Mail, {
-  list(principal: Principal, filters: ListFilters): Effect.Effect<typeof D.MessagePage.Type>
-  get(principal: Principal, messageId: string, markRead?: boolean): Effect.Effect<typeof D.Message.Type, NotFound>
-  update(principal: Principal, messageId: string, patch: typeof D.UpdateMessagePayload.Type): Effect.Effect<typeof D.MessageSummary.Type, NotFound>
-  remove(principal: Principal, messageId: string): Effect.Effect<void, NotFound>
-  attachment(
-    principal: Principal,
-    messageId: string,
-    attachmentId: string
-  ): Effect.Effect<{ filename: string; contentType: string; content: Buffer | null; storageKey: string | null }, NotFound>
-  send(principal: Principal, input: OutgoingInput, idempotencyKey?: string): Effect.Effect<typeof D.Message.Type, SendError>
-  reply(principal: Principal, messageId: string, input: typeof D.ReplyPayload.Type, idempotencyKey?: string): Effect.Effect<typeof D.Message.Type, SendError>
-  forward(principal: Principal, messageId: string, input: typeof D.ForwardPayload.Type, idempotencyKey?: string): Effect.Effect<typeof D.Message.Type, SendError>
-  cancelScheduled(principal: Principal, messageId: string): Effect.Effect<typeof D.Message.Type, NotFound | Conflict>
-  createDraft(principal: Principal, input: DraftInput): Effect.Effect<typeof D.Message.Type, SendError>
-  updateDraft(principal: Principal, messageId: string, input: DraftInput): Effect.Effect<typeof D.Message.Type, SendError>
-  deleteDraft(principal: Principal, messageId: string): Effect.Effect<void, NotFound | Conflict>
-  sendDraft(principal: Principal, messageId: string, sendAt?: string): Effect.Effect<typeof D.Message.Type, SendError>
-  listApprovals(principal: Principal): Effect.Effect<Array<typeof D.Message.Type>, Forbidden>
-  approve(principal: Principal, messageId: string): Effect.Effect<typeof D.Message.Type, SendError>
-  reject(principal: Principal, messageId: string, reason?: string): Effect.Effect<typeof D.Message.Type, NotFound | Forbidden | Conflict>
-  /** Send every scheduled message that is due. Safe to run on several instances. */
-  readonly processScheduled: Effect.Effect<number>
-  /** Fail messages left in `sending` by a crash or redeploy, so they don't sit there forever. */
-  readonly recoverInterrupted: Effect.Effect<number>
-  /** Deliver a copy of a stored message to `to` on behalf of its inbox (forward rules). */
-  forwardCopy(messageId: string, to: string): Effect.Effect<void>
-  wait(
-    principal: Principal,
-    options: { inboxId?: string | undefined; since?: string | undefined; timeout?: number | undefined; from?: string | undefined; subject?: string | undefined }
-  ): Effect.Effect<typeof D.WaitResult.Type, NotFound>
-  listThreads(principal: Principal, filters: { inboxId?: string | undefined; agentId?: string | undefined; limit?: number | undefined; cursor?: string | undefined }): Effect.Effect<typeof D.ThreadPage.Type>
-  getThread(principal: Principal, threadId: string): Effect.Effect<typeof D.ThreadWithMessages.Type, NotFound>
-  /** Deliver a raw RFC 5322 message to every matching AGMX inbox among `recipients`. */
-  ingestRaw(raw: Buffer, recipients: ReadonlyArray<string>, verdicts?: Verdicts): Effect.Effect<{ delivered: number; inboxIds: Array<string> }>
-  /** Apply an SES delivery/bounce/complaint event to the matching outbound message. */
-  applyDeliveryEvent(providerMessageId: string, event: "delivered" | "bounced" | "complained", detail: string | null): Effect.Effect<void>
-}>()("agmx/services/Mail") {
-  static readonly layer = Layer.effect(
-    Mail,
-    Effect.gen(function* () {
-      const db = yield* Db
-      const quota = yield* Quota
-      const transport = yield* MailTransport
-      const events = yield* Events
-      const webhooks = yield* Webhooks
-      const agentsService = yield* Agents
-      const storage = yield* Storage
-      const reputation = yield* Reputation
-
-      /**
-       * Upload attachment bytes to object storage (when configured) and build the
-       * rows to insert. Runs before the DB transaction; the returned `cleanup`
-       * removes uploaded objects if the transaction later fails.
-       */
-      const prepareAttachments = (
-        userId: string,
-        messageId: string,
-        files: ReadonlyArray<{ filename: string; contentType: string; content: Buffer; contentId?: string | null; inline?: boolean; extractedText?: string | null; quarantined?: boolean }>
-      ) =>
-        Effect.gen(function* () {
-          const rows = yield* Effect.forEach(
-            files,
-            (f) =>
-              Effect.gen(function* () {
-                const id = newId("att")
-                const storageKey = f.quarantined ? null : yield* storage.put(`attachments/${userId}/${messageId}/${id}`, f.content, f.contentType)
-                return {
-                  id,
-                  userId,
-                  messageId,
-                  filename: f.filename,
-                  contentType: f.contentType,
-                  size: f.content.byteLength,
-                  contentId: f.contentId ?? null,
-                  inline: f.inline ?? false,
-                  content: storageKey || f.quarantined ? null : f.content,
-                  storageKey,
-                  extractedText: f.extractedText ?? null
-                }
-              }),
-            { concurrency: 4 }
-          )
-          const keys = rows.flatMap((r) => (r.storageKey ? [r.storageKey] : []))
-          return { rows, cleanup: storage.remove(keys) }
-        })
-
-      /** Attachment bytes, wherever they are stored. */
-      const hasBytes = (row: { content: Buffer | null; storageKey: string | null }) => row.content !== null || row.storageKey !== null
-      const attachmentBytes = (row: { content: Buffer | null; storageKey: string | null }) =>
-        row.content ? Effect.succeed(row.content) : storage.get(row.storageKey!)
-
-      // ---------------------------------------------------------------------
-      // Helpers
-      // ---------------------------------------------------------------------
-
-      const scopeCondition = (principal: Principal): SQL => {
-        const base = eq(messages.userId, principal.userId)
-        if (!principal.agentId) return base
-        return and(base, inArray(messages.inboxId, db_inboxIdsForAgent(principal.agentId)))!
-      }
-      const db_inboxIdsForAgent = (agentId: string) =>
-        sql`(select ${inboxes.id} from ${inboxes} where ${inboxes.agentId} = ${agentId})`
-
-      const loadAttachments = (messageIds: ReadonlyArray<string>) =>
-        messageIds.length === 0
-          ? Effect.succeed([] as Array<{ id: string; messageId: string; filename: string; contentType: string; size: number; contentId: string | null; inline: boolean; extractedText: string | null }>)
-          : db.use((d) => d.select(attachmentMetaColumns).from(attachments).where(inArray(attachments.messageId, [...messageIds])))
-
-      const requireMessage = (principal: Principal, messageId: string) =>
-        Effect.gen(function* () {
-          const [row] = yield* db.use((d) =>
-            d.select().from(messages).where(and(eq(messages.id, messageId), scopeCondition(principal))).limit(1)
-          )
-          if (!row) return yield* new NotFound({ message: "Message not found.", resource: "message" })
-          return row
-        })
-
-      const fullMessage = (row: MessageRow) =>
-        loadAttachments([row.id]).pipe(Effect.map((atts) => toMessage(row, atts)))
-
-      /** Recompute a thread's denormalised counters from its messages. Deletes empty threads. */
-      const refreshThread = (threadId: string) =>
-        db.use(async (d) => {
-          const all = await d
-            .select({
-              status: messages.status,
-              direction: messages.direction,
-              isRead: messages.isRead,
-              isSpam: messages.isSpam,
-              fromAddress: messages.fromAddress,
-              fromName: messages.fromName,
-              to: messages.to,
-              snippet: messages.snippet,
-              createdAt: messages.createdAt
-            })
-            .from(messages)
-            .where(eq(messages.threadId, threadId))
-            .orderBy(asc(messages.createdAt))
-          if (all.length === 0) {
-            await d.delete(threads).where(eq(threads.id, threadId))
-            return
-          }
-          // Drafts, scheduled, held and rejected mail don't count as part of the conversation yet.
-          const rows = all.filter((r) => !(UNSENT_STATUSES as ReadonlyArray<string>).includes(r.status))
-          if (rows.length === 0) {
-            await d.update(threads).set({ messageCount: 0, unreadCount: 0 }).where(eq(threads.id, threadId))
-            return
-          }
-          const participants = new Map<string, Address>()
-          for (const r of rows) {
-            participants.set(r.fromAddress, { name: r.fromName, address: r.fromAddress })
-            for (const t of r.to) if (!participants.has(t.address)) participants.set(t.address, t)
-          }
-          const last = rows[rows.length - 1]!
-          await d
-            .update(threads)
-            .set({
-              messageCount: rows.length,
-              unreadCount: rows.filter((r) => r.direction === "inbound" && !r.isRead && !r.isSpam).length,
-              snippet: last.snippet,
-              lastMessageAt: last.createdAt,
-              participants: [...participants.values()].slice(0, 20)
-            })
-            .where(eq(threads.id, threadId))
-        })
-
-      /** Find the thread an inbound message belongs to, or create one. */
-      const resolveThread = Effect.fn("Mail.resolveThread")(function* (inbox: InboxRow, parsed: ParsedEmail) {
-        const ids = [...new Set([parsed.inReplyTo, ...parsed.references].filter((x): x is string => Boolean(x)))]
-        if (ids.length) {
-          const providerIds = ids.map(providerIdFromMessageId).filter((x): x is string => Boolean(x))
-          const [match] = yield* db.use((d) =>
-            d
-              .select({ threadId: messages.threadId })
-              .from(messages)
-              .where(
-                and(
-                  eq(messages.inboxId, inbox.id),
-                  or(
-                    inArray(messages.rfcMessageId, ids),
-                    inArray(messages.altMessageId, ids),
-                    providerIds.length ? inArray(messages.providerMessageId, providerIds) : undefined
-                  )
-                )
-              )
-              .orderBy(desc(messages.createdAt))
-              .limit(1)
-          )
-          if (match) return match.threadId
-        }
-        const key = subjectKey(parsed.subject)
-        if (key && key !== parsed.subject.trim().toLowerCase()) {
-          // Looks like a reply ("Re: …") without usable headers: match on subject + participant.
-          const candidates = yield* db.use((d) =>
-            d
-              .select()
-              .from(threads)
-              .where(and(eq(threads.inboxId, inbox.id), gt(threads.lastMessageAt, new Date(Date.now() - 30 * 86_400_000))))
-              .orderBy(desc(threads.lastMessageAt))
-              .limit(50)
-          )
-          const found = candidates.find(
-            (t) => subjectKey(t.subject) === key && t.participants.some((p) => p.address === parsed.from.address)
-          )
-          if (found) return found.id
-        }
-        const id = newId("thr")
-        yield* db.use((d) => d.insert(threads).values({ id, userId: inbox.userId, inboxId: inbox.id, subject: parsed.subject }))
-        return id
-      })
-
-      const lookupInbox = (address: string) =>
-        Effect.gen(function* () {
-          const [local, domain] = address.toLowerCase().split("@")
-          if (!local || !domain) return null
-          const [base, tag] = local.split("+", 2)
-          const [row] = yield* db.use((d) =>
-            d
-              .select({ inbox: inboxes, agentStatus: agents.status })
-              .from(inboxes)
-              .innerJoin(agents, eq(agents.id, inboxes.agentId))
-              .where(eq(inboxes.address, `${base}@${domain}`))
-              .limit(1)
-          )
-          return row ? { inbox: row.inbox, agentStatus: row.agentStatus, tag: tag ?? null } : null
-        })
-
-      /** Apply the inbox's sender rules: allow-list/block decide acceptance; label/forward/webhook act after storage. */
-      const evaluateRules = (inbox: InboxRow, parsed: ParsedEmail) =>
-        Effect.gen(function* () {
-          const rules = yield* db.use((d) =>
-            d
-              .select()
-              .from(inboxRules)
-              .where(and(eq(inboxRules.inboxId, inbox.id), eq(inboxRules.enabled, true)))
-              .orderBy(asc(inboxRules.position), asc(inboxRules.createdAt))
-          )
-          const sender = parsed.from.address.toLowerCase()
-          const domain = sender.split("@")[1] ?? ""
-          const subject = parsed.subject.toLowerCase()
-          const matches = (r: (typeof rules)[number]) =>
-            r.field === "sender" ? sender === r.value : r.field === "domain" ? domain === r.value || domain.endsWith(`.${r.value}`) : subject.includes(r.value.toLowerCase())
-          let decision: "allow" | "block" | null = null
-          for (const r of rules) {
-            if ((r.action === "allow" || r.action === "block") && matches(r)) {
-              decision = r.action
-              break
-            }
-          }
-          const hasAllowList = rules.some((r) => r.action === "allow")
-          const accept = decision === "allow" || (decision === null && !hasAllowList)
-          const reason = decision === "block" ? "matched a block rule" : !accept ? "sender isn't on the inbox's allow list" : null
-          const acting = rules.filter((r) => matches(r))
-          return {
-            accept,
-            reason,
-            labels: acting.filter((r) => r.action === "label" && r.target).map((r) => r.target!),
-            forwards: acting.filter((r) => r.action === "forward" && r.target).map((r) => r.target!),
-            webhooks: acting.filter((r) => r.action === "webhook" && r.target).map((r) => r.target!)
-          }
-        })
-
-      /** Forward rules run detached so a slow send never blocks inbound delivery. */
-      const forwardCopyLater = (messageId: string, to: string) =>
-        Effect.forkDetach(Effect.suspend(() => forwardCopyRef.current?.(messageId, to) ?? Effect.void)).pipe(Effect.asVoid)
-      const forwardCopyRef: { current: ((messageId: string, to: string) => Effect.Effect<void>) | null } = { current: null }
-
-      /** Store one inbound copy of `parsed` in `inbox`. */
-      const deliverToInbox = Effect.fn("Mail.deliverToInbox")(function* (
-        inbox: InboxRow,
-        parsed: ParsedEmail,
-        options: { tag: string | null; verdicts: Verdicts; internal?: boolean }
-      ) {
-        // Temporary inboxes: expired or full inboxes stop accepting mail.
-        if (inbox.expiresAt && inbox.expiresAt.getTime() < Date.now()) {
-          yield* Effect.logInfo(`Dropping mail for expired inbox ${inbox.address}`)
-          return null
-        }
-        if (inbox.maxMessages !== null) {
-          const [received] = yield* db.use((d) =>
-            d.select({ n: count() }).from(messages).where(and(eq(messages.inboxId, inbox.id), eq(messages.direction, "inbound")))
-          )
-          if ((received?.n ?? 0) >= inbox.maxMessages) {
-            yield* Effect.logInfo(`Dropping mail for ${inbox.address}: reached its ${inbox.maxMessages}-message limit`)
-            return null
-          }
-        }
-
-        // SNS redelivers when we answer slowly or fail part-way through several inboxes. Storing the
-        // same message twice would also fire webhooks and forward rules twice.
-        if (parsed.messageId) {
-          const [duplicate] = yield* db.use((d) =>
-            d
-              .select({ id: messages.id })
-              .from(messages)
-              .where(and(eq(messages.rfcMessageId, parsed.messageId!), eq(messages.inboxId, inbox.id), eq(messages.direction, "inbound")))
-              .limit(1)
-          )
-          if (duplicate) {
-            yield* Effect.logInfo(`Skipping duplicate delivery of ${parsed.messageId} to ${inbox.address}`)
-            return duplicate.id
-          }
-        }
-
-        const ruling = yield* evaluateRules(inbox, parsed)
-        if (!ruling.accept) {
-          yield* Effect.logInfo(`Rule dropped mail for ${inbox.address} from ${parsed.from.address}: ${ruling.reason}`)
-          return null
-        }
-
-        const admission = yield* quota.admitInbound(inbox.userId, parsed.sizeBytes)
-        if (!admission.ok) {
-          yield* quota.recordDropped(inbox.userId, 1)
-          yield* Effect.logWarning(`Dropped inbound mail for ${inbox.address} from ${parsed.from.address}: ${admission.reason}`)
-          return null
-        }
-        const messageId = newId("msg")
-        const hasVirus = options.verdicts.virus?.toUpperCase() === "FAIL"
-        const isSpam = options.verdicts.spam?.toUpperCase() === "FAIL" || hasVirus
-
-        // Security first, then extract only from what a human would actually see.
-        const scan = analyzeSecurity(parsed.subject, parsed.text, parsed.html)
-        const sender = senderAuthentication(options.verdicts, options.internal ?? false)
-        scan.security = withSenderAuth(scan.security, sender, hasVirus)
-        // Malware: keep the attachment names for the record but never store, parse or serve the bytes.
-        const calendars = hasVirus ? [] : parsed.attachments.filter((a) => isCalendar(a.contentType, a.filename)).map((a) => a.content.toString("utf8"))
-        const files = hasVirus
-          ? parsed.attachments.map((a) => ({ ...a, extractedText: null, quarantined: true }))
-          : yield* Effect.forEach(
-              parsed.attachments,
-              (a) => Effect.promise(() => attachmentText(a.contentType, a.filename, a.content)).pipe(Effect.map((extractedText) => ({ ...a, extractedText }))),
-              { concurrency: 2 }
-            )
-        const fullExtraction = extract(parsed.subject, scan.safeText, scan.visibleHtml, {
-          calendars,
-          merchant: parsed.from.name || parsed.from.address.split("@")[1] || null
-        })
-        const extracted = sender === "failed" ? withholdSensitive(fullExtraction) : fullExtraction
-        const prepared = yield* prepareAttachments(inbox.userId, messageId, files)
-        const threadId = yield* db.transaction(
-          Effect.gen(function* () {
-            const threadId = yield* resolveThread(inbox, parsed)
-            yield* db.use((d) =>
-              d.insert(messages).values({
-                id: messageId,
-                userId: inbox.userId,
-                inboxId: inbox.id,
-                threadId,
-                direction: "inbound",
-                status: "received",
-                rfcMessageId: parsed.messageId,
-                inReplyTo: parsed.inReplyTo,
-                references: parsed.references,
-                fromAddress: parsed.from.address,
-                fromName: parsed.from.name ?? null,
-                to: parsed.to,
-                cc: parsed.cc,
-                replyTo: parsed.replyTo,
-                subject: parsed.subject,
-                text: parsed.text,
-                html: parsed.html,
-                // Built from visible text so hidden instructions never reach list previews or webhooks.
-                snippet: makeSnippet(scan.safeText, null),
-                headers: parsed.headers,
-                extracted,
-                security: scan.security,
-                safeText: scan.safeText,
-                verdicts: options.verdicts,
-                labels: [...new Set([...(options.tag ? [options.tag] : []), ...ruling.labels])],
-                isSpam,
-                sizeBytes: parsed.sizeBytes
-              })
-            )
-            if (prepared.rows.length) yield* db.use((d) => d.insert(attachments).values(prepared.rows))
-            yield* refreshThread(threadId)
-            yield* db.use((d) => d.update(inboxes).set({ lastMessageAt: new Date() }).where(eq(inboxes.id, inbox.id)))
-            yield* quota.recordReceived(inbox.userId, 1)
-            return threadId
-          })
-        ).pipe(Effect.onError(() => prepared.cleanup))
-        yield* events.publish({ type: "message.received", userId: inbox.userId, inboxId: inbox.id, messageId, threadId })
-        const [row] = yield* db.use((d) => d.select().from(messages).where(eq(messages.id, messageId)))
-        if (row && !isSpam) {
-          yield* webhooks.enqueue(inbox.agentId, "message.received", {
-            inbox: { id: inbox.id, address: inbox.address },
-            message: toMessageSummary(row, parsed.attachments.length)
-          })
-        }
-        if (row) {
-          for (const url of ruling.webhooks)
-            yield* webhooks.enqueue(inbox.agentId, "message.received", { inbox: { id: inbox.id, address: inbox.address }, message: toMessageSummary(row, parsed.attachments.length) }, url)
-          for (const to of ruling.forwards) yield* forwardCopyLater(messageId, to)
-        }
-        if (inbox.maxMessages !== null) {
-          const [received] = yield* db.use((d) =>
-            d.select({ n: count() }).from(messages).where(and(eq(messages.inboxId, inbox.id), eq(messages.direction, "inbound")))
-          )
-          if ((received?.n ?? 0) >= inbox.maxMessages) yield* db.use((d) => d.update(inboxes).set({ status: "closed" }).where(eq(inboxes.id, inbox.id)))
-        }
-        return messageId
-      })
-
-      const ingestParsed = Effect.fn("Mail.ingestParsed")(function* (
-        parsed: ParsedEmail,
-        recipients: ReadonlyArray<string>,
-        verdicts: Verdicts,
-        internal = false
-      ) {
-        const inboxIds: Array<string> = []
-        const seen = new Set<string>()
-        for (const recipient of recipients) {
-          const match = yield* lookupInbox(recipient)
-          if (!match || seen.has(match.inbox.id)) continue
-          seen.add(match.inbox.id)
-          if (match.inbox.status !== "active" || match.agentStatus !== "active") {
-            yield* Effect.logInfo(`Dropping mail for paused inbox ${match.inbox.address}`)
-            continue
-          }
-          const delivered = yield* deliverToInbox(match.inbox, parsed, { tag: match.tag, verdicts, internal })
-          if (delivered) inboxIds.push(match.inbox.id)
-        }
-        return { delivered: inboxIds.length, inboxIds }
-      })
-
-      // ---------------------------------------------------------------------
-      // Sending
-      // ---------------------------------------------------------------------
-
-      const resolveSender = Effect.fn("Mail.resolveSender")(function* (principal: Principal, from: string | undefined) {
-        if (from) return yield* agentsService.requireInbox(principal, formatSenderKey(from))
-        if (principal.agentId) {
-          const rows = yield* db.use((d) => d.select().from(inboxes).where(eq(inboxes.agentId, principal.agentId!)).limit(2))
-          if (rows.length === 1) return rows[0]!
-          if (rows.length === 0)
-            return yield* new InvalidRequest({ message: "This agent has no inbox yet. Create one with POST /api/v1/inboxes.", field: "from" })
-        }
-        return yield* new InvalidRequest({ message: "`from` is required: pass an inbox id or address you own.", field: "from" })
-      })
-
-      const formatSenderKey = (from: string) => {
-        const match = from.match(/<([^>]+)>/)
-        return (match ? match[1]! : from).trim()
-      }
-
-      const decodeFiles = (list: OutgoingInput["attachments"]) =>
-        Effect.gen(function* () {
-          const files: Array<{ filename: string; contentType: string; content: Buffer }> = []
-          for (const a of list ?? []) {
-            const content = typeof a.content === "string" ? Buffer.from(a.content, "base64") : a.content
-            if (content.byteLength === 0 && typeof a.content === "string" && a.content.length > 0)
-              return yield* new InvalidRequest({ message: `Attachment ${a.filename} is not valid base64.`, field: "attachments" })
-            files.push({ filename: a.filename.replace(/[\r\n"]/g, "_"), contentType: a.contentType || "application/octet-stream", content })
-          }
-          return files
-        })
-
-      const parseSendAt = (value: string | undefined) => {
-        if (value === undefined || value === "") return Effect.succeed(null as Date | null)
-        const date = new Date(value)
-        if (Number.isNaN(date.getTime())) return Effect.fail(new InvalidRequest({ message: "`sendAt` must be an ISO timestamp.", field: "sendAt" }))
-        if (date.getTime() > Date.now() + 30 * 86_400_000)
-          return Effect.fail(new InvalidRequest({ message: "`sendAt` can be at most 30 days ahead.", field: "sendAt" }))
-        // Times in the past (or within a few seconds) mean "now".
-        return Effect.succeed(date.getTime() <= Date.now() + 5_000 ? null : date)
-      }
-
-      const suppressedAmong = (addresses: ReadonlyArray<string>) =>
-        addresses.length === 0
-          ? Effect.succeed([] as Array<{ address: string; reason: string }>)
-          : db.use((d) =>
-              d
-                .select({ address: suppressions.address, reason: suppressions.reason })
-                .from(suppressions)
-                .where(inArray(sql`lower(${suppressions.address})`, [...addresses]))
-            )
-
-      /** True when the inbox has exchanged mail with `address` before. */
-      const isKnownContact = (inboxId: string, address: string) =>
-        db
-          .use((d) =>
-            d
-              .select({ id: messages.id })
-              .from(messages)
-              .where(
-                and(
-                  eq(messages.inboxId, inboxId),
-                  or(
-                    and(eq(messages.direction, "inbound"), eq(messages.fromAddress, address)),
-                    and(
-                      eq(messages.direction, "outbound"),
-                      inArray(messages.status, [...DELIVERED_STATUSES]),
-                      or(
-                        sql`${messages.to} @> ${JSON.stringify([{ address }])}::jsonb`,
-                        sql`${messages.cc} @> ${JSON.stringify([{ address }])}::jsonb`,
-                        sql`${messages.bcc} @> ${JSON.stringify([{ address }])}::jsonb`
-                      )
-                    )
-                  )
-                )
-              )
-              .limit(1)
-          )
-          .pipe(Effect.map((rows) => rows.length > 0))
-
-      /**
-       * The agent's send policy. Only agent-scoped keys are subject to it: humans
-       * (dashboard sessions) and account keys act on their own authority.
-       */
-      const approvalReason = Effect.fn("Mail.approvalReason")(function* (
-        principal: Principal,
-        agent: AgentRow,
-        inbox: InboxRow,
-        recipients: ReadonlyArray<string>,
-        hasAttachments: boolean
-      ) {
-        if (principal.kind !== "agent_key") return null
-        if (agent.sendPolicy === "all") return "This agent's send policy requires approval for every message."
-        if (agent.approveAttachments && hasAttachments) return "This agent's send policy requires approval for messages with attachments."
-        if (agent.sendPolicy === "first_contact") {
-          for (const address of recipients) {
-            if (!(yield* isKnownContact(inbox.id, address))) return `${address} hasn't exchanged mail with ${inbox.address} before.`
-          }
-        }
-        return null
-      })
-
-      interface Recipients {
-        to: Array<ParsedAddress>
-        cc: Array<ParsedAddress>
-        bcc: Array<ParsedAddress>
-        replyTo: Array<ParsedAddress>
-      }
-
-      const parseRecipients = (input: Pick<OutgoingInput, "to" | "cc" | "bcc" | "replyTo">) =>
-        Effect.gen(function* () {
-          const to = parseAddressList(input.to)
-          const cc = parseAddressList(input.cc)
-          const bcc = parseAddressList(input.bcc)
-          const replyTo = parseAddressList(input.replyTo)
-          const invalid = [...to.invalid, ...cc.invalid, ...bcc.invalid, ...replyTo.invalid]
-          if (invalid.length) return yield* new InvalidRequest({ message: `Invalid address: ${invalid.join(", ")}`, field: "to" })
-          return { to: to.valid, cc: cc.valid, bcc: bcc.valid, replyTo: replyTo.valid } satisfies Recipients
-        })
-
-      /** Checks that make a message sendable (as opposed to a draft). */
-      const assertSendable = (r: Recipients, body: { text: string | null; html: string | null; attachmentCount: number }) =>
-        Effect.gen(function* () {
-          const all = [...r.to, ...r.cc, ...r.bcc]
-          if (all.length === 0) return yield* new InvalidRequest({ message: "Add at least one recipient.", field: "to" })
-          if (all.length > 50) return yield* new InvalidRequest({ message: "At most 50 recipients per message.", field: "to" })
-          if (!body.text?.trim() && !body.html?.trim() && body.attachmentCount === 0)
-            return yield* new InvalidRequest({ message: "Provide `text`, `html` or at least one attachment.", field: "text" })
-          const suppressed = yield* suppressedAmong(all.map((a) => a.address))
-          if (suppressed.length)
-            return yield* new InvalidRequest({
-              message: `Not sending to suppressed address${suppressed.length > 1 ? "es" : ""}: ${suppressed.map((s) => `${s.address} (${s.reason})`).join(", ")}`,
-              field: "to"
-            })
-          return all
-        })
-
-      const inactiveMessage = (inbox: InboxRow) =>
-        inbox.status === "closed"
-          ? `${inbox.address} is a temporary inbox that reached its message limit, so it's closed.`
-          : `${inbox.address} (or its agent) is paused. Resume it before sending.`
-
-      const pausedMessage = (agent: AgentRow) =>
-        `Sending is paused for ${agent.name}: ${agent.sendingPausedReason ?? "paused by a human."} A human must resume sending from the AGMX dashboard. Receiving still works.`
-
-      const loadAgentFor = (inbox: InboxRow) =>
-        db.use((d) => d.select().from(agents).where(eq(agents.id, inbox.agentId)).limit(1)).pipe(Effect.map((rows) => rows[0]!))
-
-      const attachmentCountOf = (messageId: string) =>
-        db.use((d) => d.select({ n: count() }).from(attachments).where(eq(attachments.messageId, messageId))).pipe(Effect.map((r) => r[0]?.n ?? 0))
-
-      const escapeLike = (value: string) => value.replace(/[\\%_]/g, "\\$&")
-
-      const notifyHeld = (row: MessageRow, reason: string) =>
-        Effect.gen(function* () {
-          yield* events.publish({ type: "message.status", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-          const [inbox] = yield* db.use((d) => d.select().from(inboxes).where(eq(inboxes.id, row.inboxId)))
-          if (inbox) {
-            const attachmentCount = yield* attachmentCountOf(row.id)
-            yield* webhooks.enqueue(inbox.agentId, "message.held", {
-              inbox: { id: inbox.id, address: inbox.address },
-              message: toMessageSummary(row, attachmentCount),
-              reason
-            })
-          }
-        })
-
-      const cleanHeaders = (input: Record<string, string> | undefined, trusted: Record<string, string> | undefined) =>
-        Effect.gen(function* () {
-          const out: Record<string, string> = {}
-          const entries = Object.entries(input ?? {})
-          if (entries.length > 20) return yield* new InvalidRequest({ message: "At most 20 custom headers per message.", field: "headers" })
-          for (const [name, value] of entries) {
-            const key = name.trim()
-            if (!/^[A-Za-z0-9-]{1,64}$/.test(key))
-              return yield* new InvalidRequest({ message: `"${name}" isn't a valid header name.`, field: "headers" })
-            if (RESERVED_HEADERS.has(key.toLowerCase()))
-              return yield* new InvalidRequest({ message: `The ${key} header is set by AGMX and can't be overridden.`, field: "headers" })
-            if (value.length > 998 || /[\r\n]/.test(value))
-              return yield* new InvalidRequest({ message: `The ${key} header must be a single line of at most 998 characters.`, field: "headers" })
-            out[key] = value
-          }
-          return { ...out, ...trusted }
-        })
-
-      /** Attachment count and total size, checked against the plan before any bytes are stored. */
-      const assertSize = (userId: string, files: ReadonlyArray<{ content: Buffer }>, text: string | null, html: string | null) =>
-        Effect.gen(function* () {
-          if (files.length > MAX_ATTACHMENTS)
-            return yield* new InvalidRequest({ message: `At most ${MAX_ATTACHMENTS} attachments per message.`, field: "attachments" })
-          const bytes = files.reduce((n, f) => n + f.content.byteLength, Buffer.byteLength(text ?? "") + Buffer.byteLength(html ?? ""))
-          yield* quota.checkMessageSize(userId, bytes)
-        })
-
-      /**
-       * Validate and store an outbound message. Drafts skip send validation;
-       * everything else is checked, run through the agent's send policy and stored
-       * as `pending_approval`, `scheduled` or `sending`.
-       */
-      const createOutbound = Effect.fn("Mail.createOutbound")(function* (
-        principal: Principal,
-        input: OutgoingInput,
-        context: SendContext,
-        mode: "send" | "draft"
-      ): Effect.fn.Return<{ row: MessageRow; heldReason: string | null; created: boolean }, SendError> {
-        const inbox = context.inbox ?? (yield* resolveSender(principal, input.from))
-        if (!canAccessAgent(principal, inbox.agentId)) return yield* new NotFound({ message: "Inbox not found.", resource: "inbox" })
-        const agent = yield* loadAgentFor(inbox)
-        if (mode === "send" && (inbox.status !== "active" || agent.status !== "active"))
-          return yield* new Forbidden({ message: inactiveMessage(inbox) })
-        if (mode === "send" && agent.sendingPausedAt) return yield* new Forbidden({ message: pausedMessage(agent) })
-
-        const recipients = yield* parseRecipients(input)
-        const files = yield* decodeFiles(input.attachments)
-        const subject = (input.subject ?? "").replace(/[\r\n]+/g, " ").trim()
-        const text = input.text ?? (input.html ? htmlToText(input.html) : null)
-        const sendAt = yield* parseSendAt(input.sendAt)
-        const headers = yield* cleanHeaders(input.headers, context.trustedHeaders)
-        // Checked before anything is stored, so drafts can't be used as unlimited file storage.
-        yield* assertSize(inbox.userId, files, text, input.html ?? null)
-
-        let status: OutboundStatus = "draft"
-        let heldReason: string | null = null
-        if (mode === "send") {
-          const all = yield* assertSendable(recipients, { text, html: input.html ?? null, attachmentCount: files.length })
-          heldReason = yield* approvalReason(principal, agent, inbox, all.map((a) => a.address), files.length > 0)
-          status = heldReason ? "pending_approval" : sendAt ? "scheduled" : "sending"
-        }
-
-        const messageId = newId("msg")
-        const prepared = yield* prepareAttachments(inbox.userId, messageId, files)
-        const row = yield* db
-          .transaction(
-            Effect.gen(function* () {
-              const threadId = context.threadId ?? newId("thr")
-              if (!context.threadId)
-                yield* db.use((d) => d.insert(threads).values({ id: threadId, userId: inbox.userId, inboxId: inbox.id, subject }))
-              const inserted = yield* db.useUnique((d) =>
-                d
-                  .insert(messages)
-                  .values({
-                    id: messageId,
-                    userId: inbox.userId,
-                    inboxId: inbox.id,
-                    threadId,
-                    direction: "outbound",
-                    status,
-                    inReplyTo: context.inReplyTo ?? null,
-                    references: context.references ?? [],
-                    fromAddress: inbox.address,
-                    fromName: inbox.displayName,
-                    to: recipients.to,
-                    cc: recipients.cc,
-                    bcc: recipients.bcc,
-                    replyTo: recipients.replyTo,
-                    subject,
-                    text,
-                    html: input.html ?? null,
-                    snippet: makeSnippet(text, input.html),
-                    headers,
-                    labels: [...(input.labels ?? [])],
-                    isRead: true,
-                    sendAt,
-                    sendingAt: status === "sending" ? new Date() : null,
-                    heldReason,
-                    idempotencyKey: context.idempotencyKey ?? null,
-                    sizeBytes: files.reduce((n, f) => n + f.content.byteLength, (text ?? "").length + (input.html ?? "").length)
-                  })
-                  .returning()
-              )
-              if (inserted === null) {
-                // Lost an idempotency race. Don't leave the thread we just made behind.
-                if (!context.threadId) yield* db.use((d) => d.delete(threads).where(eq(threads.id, threadId)))
-                return null
-              }
-              if (prepared.rows.length) yield* db.use((d) => d.insert(attachments).values(prepared.rows))
-              yield* refreshThread(threadId)
-              return inserted[0]!
-            })
-          )
-          .pipe(Effect.onError(() => prepared.cleanup))
-        if (row === null) {
-          // Lost an idempotency race: return the message the other request created.
-          yield* prepared.cleanup
-          const existing = yield* findIdempotent(inbox.userId, context.idempotencyKey!)
-          if (!existing || !(yield* canSeeMessage(principal, existing)))
-            return yield* new Conflict({ message: "This idempotency key was already used for another message." })
-          return { row: existing, heldReason: null, created: false }
-        }
-        return { row, heldReason, created: true }
-      })
-
-      const findIdempotent = (userId: string, key: string) =>
-        db
-          .use((d) => d.select().from(messages).where(and(eq(messages.userId, userId), eq(messages.idempotencyKey, key))).limit(1))
-          .pipe(Effect.map((rows) => rows[0] ?? null))
-
-      /** Whether `principal` may read `row`: agent keys only see mail in their own agent's inboxes. */
-      const canSeeMessage = (principal: Principal, row: MessageRow) =>
-        !principal.agentId
-          ? Effect.succeed(row.userId === principal.userId)
-          : db
-              .use((d) => d.select({ agentId: inboxes.agentId }).from(inboxes).where(eq(inboxes.id, row.inboxId)).limit(1))
-              .pipe(Effect.map((rows) => row.userId === principal.userId && rows[0]?.agentId === principal.agentId))
-
-      /** Atomically move a message between statuses; returns null if it wasn't in `from`. */
-      const transition = (id: string, from: ReadonlyArray<OutboundStatus>, set: Partial<typeof messages.$inferInsert>) =>
-        db
-          .use((d) =>
-            d
-              .update(messages)
-              .set(set)
-              .where(and(eq(messages.id, id), inArray(messages.status, [...from])))
-              .returning()
-          )
-          .pipe(Effect.map((rows) => rows[0] ?? null))
-
-      /**
-       * Deliver a stored message whose status is `sending`: compose MIME, reserve
-       * quota, hand external recipients to SES and deliver AGMX recipients internally.
-       */
-      const dispatch = Effect.fn("Mail.dispatch")(function* (row: MessageRow): Effect.fn.Return<typeof D.Message.Type, SendError> {
-        const fail = (message: string, refund = 0) =>
-          Effect.gen(function* () {
-            yield* db.use((d) => d.update(messages).set({ status: "failed", error: message }).where(eq(messages.id, row.id)))
-            if (refund) yield* quota.refundSends(row.userId, refund)
-            yield* events.publish({ type: "message.status", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-          })
-
-        const [inbox] = yield* db.use((d) => d.select().from(inboxes).where(eq(inboxes.id, row.inboxId)))
-        if (!inbox) return yield* new NotFound({ message: "Inbox not found.", resource: "inbox" })
-        const sender = yield* loadAgentFor(inbox)
-        // Re-checked here because scheduled and approved mail is dispatched long after it was written.
-        if (sender.sendingPausedAt || inbox.status !== "active" || sender.status !== "active") {
-          const message = sender.sendingPausedAt ? pausedMessage(sender) : inactiveMessage(inbox)
-          yield* fail(message)
-          return yield* new Forbidden({ message })
-        }
-        const all = [...row.to, ...row.cc, ...row.bcc]
-        const suppressed = yield* suppressedAmong(all.map((a) => a.address))
-        if (suppressed.length) {
-          const message = `Not sending to suppressed address: ${suppressed.map((s) => `${s.address} (${s.reason})`).join(", ")}`
-          yield* fail(message)
-          return yield* new InvalidRequest({ message, field: "to" })
-        }
-
-        const stored = yield* db.use((d) =>
-          d
-            .select({ filename: attachments.filename, contentType: attachments.contentType, content: attachments.content, storageKey: attachments.storageKey })
-            .from(attachments)
-            .where(eq(attachments.messageId, row.id))
-        )
-        const files = yield* Effect.forEach(stored.filter(hasBytes), (f) =>
-          attachmentBytes(f).pipe(Effect.map((content) => ({ filename: f.filename, contentType: f.contentType, content })))
-        )
-        const rfcMessageId = `<${newId("msg").replace("msg_", "")}@${inbox.domain}>`
-        const fromAddress: ParsedAddress = { name: inbox.displayName, address: inbox.address }
-        const raw = yield* Effect.promise(() =>
-          composeMime({
-            from: fromAddress,
-            to: row.to.map((a) => ({ name: a.name ?? null, address: a.address })),
-            cc: row.cc.map((a) => ({ name: a.name ?? null, address: a.address })),
-            bcc: row.bcc.map((a) => ({ name: a.name ?? null, address: a.address })),
-            replyTo: row.replyTo.map((a) => ({ name: a.name ?? null, address: a.address })),
-            subject: row.subject,
-            text: row.text,
-            html: row.html,
-            messageId: rfcMessageId,
-            inReplyTo: row.inReplyTo,
-            references: row.references,
-            headers: row.headers,
-            attachments: files
-          })
-        )
-        const sizeCheck = yield* quota.checkMessageSize(inbox.userId, raw.byteLength).pipe(Effect.result)
-        if (sizeCheck._tag === "Failure") {
-          yield* fail(sizeCheck.failure.message)
-          return yield* sizeCheck.failure
-        }
-
-        const local: Array<string> = []
-        const external: Array<string> = []
-        for (const r of all) {
-          const match = yield* lookupInbox(r.address)
-          if (match) local.push(r.address)
-          else external.push(r.address)
-        }
-
-        const reserved = yield* db
-          .transaction(
-            Effect.gen(function* () {
-              yield* quota.reserveSends(inbox.userId, all.length)
-              yield* db.use((d) => d.update(messages).set({ rfcMessageId, sizeBytes: raw.byteLength, error: null }).where(eq(messages.id, row.id)))
-            })
-          )
-          .pipe(Effect.result)
-        if (reserved._tag === "Failure") {
-          yield* fail(reserved.failure.message)
-          return yield* reserved.failure
-        }
-
-        let providerMessageId: string | null = null
-        if (external.length) {
-          const result = yield* transport
-            .send({ from: formatAddress(fromAddress), recipients: external, raw })
-            .pipe(
-              Effect.tapError((error) =>
-                // SES refusing mail (throttling, sending paused, credentials) affects everyone: alert the operator.
-                Effect.andThen(fail(error.message, all.length), Effect.logError(`SES send failed from ${inbox.address}: ${error.message}`))
-              )
-            )
-          providerMessageId = result.providerMessageId
-        }
-        if (local.length) {
-          const parsed = yield* Effect.promise(() => parseMime(raw))
-          yield* ingestParsed(parsed, local, {}, true)
-        }
-
-        const usedSes = transport.name === "ses" && providerMessageId !== null
-        const [sent] = yield* db.use((d) =>
-          d
-            .update(messages)
-            .set({
-              status: "sent",
-              providerMessageId,
-              rfcMessageId: usedSes ? `<${providerMessageId}@${sesMessageIdDomain()}>` : rfcMessageId,
-              altMessageId: usedSes ? rfcMessageId : null,
-              createdAt: new Date()
-            })
-            .where(eq(messages.id, row.id))
-            .returning()
-        )
-        yield* refreshThread(row.threadId)
-        yield* db.use((d) => d.update(inboxes).set({ lastMessageAt: new Date() }).where(eq(inboxes.id, inbox.id)))
-        yield* events.publish({ type: "message.sent", userId: inbox.userId, inboxId: inbox.id, messageId: row.id, threadId: row.threadId })
-        yield* webhooks.enqueue(inbox.agentId, "message.sent", {
-          inbox: { id: inbox.id, address: inbox.address },
-          message: toMessageSummary(sent!, files.length)
-        })
-        return yield* fullMessage(sent!)
-      })
-
-      /** Create and, when allowed, immediately deliver. Idempotent when a key is given. */
-      const sendInternal = Effect.fn("Mail.send")(function* (
-        principal: Principal,
-        input: OutgoingInput,
-        context: SendContext = {}
-      ): Effect.fn.Return<typeof D.Message.Type, SendError> {
-        if (context.idempotencyKey) {
-          if (context.idempotencyKey.length > 200)
-            return yield* new InvalidRequest({ message: "Idempotency keys can be at most 200 characters.", field: "idempotencyKey" })
-          const existing = yield* findIdempotent(principal.userId, context.idempotencyKey)
-          if (existing) {
-            // Keys are unique per account, but an agent key must never read another agent's mail through one.
-            if (!(yield* canSeeMessage(principal, existing)))
-              return yield* new Conflict({ message: "This idempotency key was already used for another message." })
-            return yield* fullMessage(existing)
-          }
-        }
-        const { row, heldReason, created } = yield* createOutbound(principal, input, context, "send")
-        if (!created) return yield* fullMessage(row)
-        if (row.status === "sending") return yield* dispatch(row)
-        if (heldReason) yield* notifyHeld(row, heldReason)
-        else yield* events.publish({ type: "message.status", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-        return yield* fullMessage(row)
-      })
-
-      const requireOutbound = (principal: Principal, messageId: string, statuses: ReadonlyArray<OutboundStatus>, what: string) =>
-        Effect.gen(function* () {
-          const row = yield* requireMessage(principal, messageId)
-          if (row.direction !== "outbound" || !statuses.includes(row.status as OutboundStatus))
-            return yield* new Conflict({ message: `This message is ${row.status.replace("_", " ")}, so it can't be ${what}.` })
-          return row
-        })
-
-      /** Subject, quoted body and attachments for forwarding `original`. */
-      const forwardContent = (original: MessageRow) =>
-        Effect.gen(function* () {
-          const stored = yield* db.use((d) =>
-            d
-              .select({ filename: attachments.filename, contentType: attachments.contentType, content: attachments.content, storageKey: attachments.storageKey })
-              .from(attachments)
-              .where(eq(attachments.messageId, original.id))
-          )
-          // Quarantined (malware) attachments have no bytes and are never forwarded.
-          const files = yield* Effect.forEach(stored.filter(hasBytes), (f) =>
-            attachmentBytes(f).pipe(Effect.map((content) => ({ filename: f.filename, contentType: f.contentType, content })))
-          )
-          const header = [
-            "---------- Forwarded message ---------",
-            `From: ${formatAddress({ name: original.fromName, address: original.fromAddress })}`,
-            `Date: ${original.createdAt.toUTCString()}`,
-            `Subject: ${original.subject}`,
-            `To: ${original.to.map(formatAddress).join(", ")}`
-          ].join("\n")
-          const body = original.safeText ?? original.text ?? (original.html ? htmlToText(original.html) : "")
-          return {
-            subject: /^fwd?:/i.test(original.subject) ? original.subject : `Fwd: ${original.subject}`,
-            text: `\n\n${header}\n\n${body}`,
-            html: (note: string | undefined) =>
-              original.html
-                ? `${note ? `<p>${escapeHtml(note).replace(/\n/g, "<br>")}</p>` : ""}<div style="color:#666;white-space:pre-line">${escapeHtml(header)}</div><br>${original.html}`
-                : undefined,
-            files
-          }
-        })
-
-      /** Prefill recipients/subject/thread for a reply draft. */
-      const replyContext = (principal: Principal, originalId: string, replyAll: boolean) =>
-        Effect.gen(function* () {
-          const original = yield* requireMessage(principal, originalId)
-          const [inbox] = yield* db.use((d) => d.select().from(inboxes).where(eq(inboxes.id, original.inboxId)).limit(1))
-          if (!inbox) return yield* new NotFound({ message: "Inbox not found.", resource: "inbox" })
-          const primary: Array<Address> =
-            original.direction === "inbound"
-              ? original.replyTo.length
-                ? original.replyTo
-                : [{ name: original.fromName, address: original.fromAddress }]
-              : original.to
-          const primarySet = new Set(primary.map((a) => a.address))
-          const cc = replyAll ? [...original.to, ...original.cc].filter((a) => a.address !== inbox.address && !primarySet.has(a.address)) : []
-          return {
-            original,
-            inbox,
-            to: primary.map(formatAddress),
-            cc: cc.map(formatAddress),
-            subject: /^re:/i.test(original.subject) ? original.subject : `Re: ${original.subject}`,
-            context: {
-              inbox,
-              threadId: original.threadId,
-              inReplyTo: original.rfcMessageId,
-              references: [...original.references, ...(original.rfcMessageId ? [original.rfcMessageId] : [])].slice(-20)
-            } satisfies SendContext
-          }
-        })
-
-      // ---------------------------------------------------------------------
-      // Service
-      // ---------------------------------------------------------------------
-
-      const forwardCopy = (messageId: string, to: string) =>
-        Effect.gen(function* () {
-          const [original] = yield* db.use((d) => d.select().from(messages).where(eq(messages.id, messageId)).limit(1))
-          if (!original) return
-          const [inbox] = yield* db.use((d) => d.select().from(inboxes).where(eq(inboxes.id, original.inboxId)).limit(1))
-          if (!inbox) return
-          // Loop guards: a copy that has already been through several forward rules, or an
-          // auto-responder's reply (which would bounce between the two mailboxes), stops here.
-          const hops = forwardHops(original.headers)
-          if (hops >= MAX_FORWARD_HOPS || isAutoReply(original.headers)) {
-            yield* Effect.logInfo(`Not forwarding ${original.id} from ${inbox.address} to ${to}: ${hops >= MAX_FORWARD_HOPS ? "forwarded too many times" : "auto-reply"}`)
-            return
-          }
-          const content = yield* forwardContent(original)
-          // Rules are configured by the account owner, so they act with account authority (no send policy).
-          const owner: Principal = { userId: inbox.userId, email: "", role: "user", plan: "free", kind: "account_key", agentId: null, apiKeyId: null }
-          const trustedHeaders = { "Auto-Submitted": "auto-forwarded", "X-AGMX-Forward-Hops": String(hops + 1) }
-          yield* sendInternal(owner, { to, subject: content.subject, text: content.text, html: content.html(undefined), attachments: content.files }, { inbox, trustedHeaders }).pipe(
-            Effect.catch((error) => Effect.logWarning(`Forward rule for ${inbox.address} → ${to} failed: ${error.message}`))
-          )
-        })
-      forwardCopyRef.current = forwardCopy
-
-      return Mail.of({
-        list: Effect.fn("Mail.list")(function* (principal, filters) {
-          const limit = Math.min(Math.max(filters.limit ?? 25, 1), 100)
-          const conditions: Array<SQL | undefined> = [scopeCondition(principal)]
-          if (filters.inboxId) {
-            // Accept an address as well as an id.
-            const inboxId = filters.inboxId.includes("@")
-              ? ((yield* agentsService.requireInbox(principal, filters.inboxId).pipe(Effect.option)).pipe((o) => (o._tag === "Some" ? o.value.id : "none")))
-              : filters.inboxId
-            conditions.push(eq(messages.inboxId, inboxId))
-          }
-          if (filters.agentId) conditions.push(inArray(messages.inboxId, db_inboxIdsForAgent(filters.agentId)))
-          if (filters.threadId) conditions.push(eq(messages.threadId, filters.threadId))
-          if (filters.direction) conditions.push(eq(messages.direction, filters.direction))
-          switch (filters.folder) {
-            case "inbox":
-              conditions.push(eq(messages.direction, "inbound"), eq(messages.isArchived, false), eq(messages.isSpam, false))
-              break
-            case "sent":
-              conditions.push(eq(messages.direction, "outbound"), notInArray(messages.status, [...UNSENT_STATUSES]))
-              break
-            case "drafts":
-              conditions.push(eq(messages.status, "draft"))
-              break
-            case "scheduled":
-              conditions.push(eq(messages.status, "scheduled"))
-              break
-            case "pending":
-              conditions.push(inArray(messages.status, ["pending_approval", "rejected"]))
-              break
-            case "starred":
-              conditions.push(eq(messages.isStarred, true))
-              break
-            case "archived":
-              conditions.push(eq(messages.isArchived, true))
-              break
-            case "spam":
-              conditions.push(eq(messages.isSpam, true))
-              break
-          }
-          // Drafts, scheduled, held and rejected mail only appear in their own folders.
-          if (!filters.folder || ["all", "starred", "archived", "spam", "inbox"].includes(filters.folder))
-            conditions.push(notInArray(messages.status, [...UNSENT_STATUSES]))
-          if (filters.unread === "true") conditions.push(eq(messages.isRead, false))
-          if (filters.unread === "false") conditions.push(eq(messages.isRead, true))
-          if (filters.since) {
-            const since = new Date(filters.since)
-            if (!Number.isNaN(since.getTime())) conditions.push(gt(messages.createdAt, since))
-          }
-          if (filters.q?.trim()) {
-            const pattern = `%${escapeLike(filters.q.trim())}%`
-            conditions.push(
-              or(
-                ilike(messages.subject, pattern),
-                ilike(messages.text, pattern),
-                ilike(messages.safeText, pattern),
-                ilike(messages.fromAddress, pattern),
-                ilike(messages.fromName, pattern),
-                sql`${messages.to}::text ilike ${pattern}`
-              )
-            )
-          }
-          const cursor = filters.cursor ? decodeCursor(filters.cursor) : null
-          if (cursor)
-            conditions.push(
-              or(lt(messages.createdAt, cursor.createdAt), and(eq(messages.createdAt, cursor.createdAt), lt(messages.id, cursor.id)))
-            )
-
-          const rows = yield* db.use((d) =>
-            d
-              .select({
-                message: messages,
-                attachmentCount: sql<number>`(select count(*)::int from ${attachments} where ${attachments.messageId} = ${messages.id})`
-              })
-              .from(messages)
-              .where(and(...conditions))
-              .orderBy(desc(messages.createdAt), desc(messages.id))
-              .limit(limit + 1)
-          )
-          const page = rows.slice(0, limit)
-          return {
-            messages: page.map((r) => toMessageSummary(r.message, r.attachmentCount)),
-            nextCursor: rows.length > limit ? encodeCursor(page[page.length - 1]!.message) : null
-          }
-        }),
-
-        get: Effect.fn("Mail.get")(function* (principal, messageId, markRead = false) {
-          let row = yield* requireMessage(principal, messageId)
-          if (markRead && !row.isRead) {
-            const [updated] = yield* db.use((d) => d.update(messages).set({ isRead: true }).where(eq(messages.id, row.id)).returning())
-            row = updated!
-            yield* refreshThread(row.threadId)
-            yield* events.publish({ type: "message.updated", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-          }
-          return yield* fullMessage(row)
-        }),
-
-        update: Effect.fn("Mail.update")(function* (principal, messageId, patch) {
-          const row = yield* requireMessage(principal, messageId)
-          const set: Partial<typeof messages.$inferInsert> = {}
-          if (patch.isRead !== undefined) set.isRead = patch.isRead
-          if (patch.isStarred !== undefined) set.isStarred = patch.isStarred
-          if (patch.isArchived !== undefined) set.isArchived = patch.isArchived
-          if (patch.isSpam !== undefined) set.isSpam = patch.isSpam
-          if (patch.labels !== undefined) set.labels = [...new Set(patch.labels.map((l) => l.trim().toLowerCase()).filter(Boolean))].slice(0, 20)
-          const [updated] = Object.keys(set).length
-            ? yield* db.use((d) => d.update(messages).set(set).where(eq(messages.id, row.id)).returning())
-            : [row]
-          yield* refreshThread(row.threadId)
-          yield* events.publish({ type: "message.updated", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-          const [att] = yield* db.use((d) => d.select({ n: count() }).from(attachments).where(eq(attachments.messageId, row.id)))
-          return toMessageSummary(updated!, att?.n ?? 0)
-        }),
-
-        remove: Effect.fn("Mail.remove")(function* (principal, messageId) {
-          const row = yield* requireMessage(principal, messageId)
-          yield* db.use((d) => d.delete(messages).where(eq(messages.id, row.id)))
-          yield* refreshThread(row.threadId)
-          yield* events.publish({ type: "message.deleted", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-        }),
-
-        attachment: Effect.fn("Mail.attachment")(function* (principal, messageId, attachmentId) {
-          yield* requireMessage(principal, messageId)
-          const [row] = yield* db.use((d) =>
-            d
-              .select({ filename: attachments.filename, contentType: attachments.contentType, content: attachments.content, storageKey: attachments.storageKey })
-              .from(attachments)
-              .where(and(eq(attachments.id, attachmentId), eq(attachments.messageId, messageId)))
-              .limit(1)
-          )
-          if (!row) return yield* new NotFound({ message: "Attachment not found.", resource: "attachment" })
-          if (!hasBytes(row))
-            return yield* new NotFound({ message: "This attachment was quarantined: the mail scanner flagged it as malware, so it was never stored.", resource: "attachment" })
-          return row
-        }),
-
-        send: (principal, input, idempotencyKey) =>
-          sendInternal(principal, input, { idempotencyKey: idempotencyKey ?? (input as { idempotencyKey?: string }).idempotencyKey }),
-
-        reply: Effect.fn("Mail.reply")(function* (principal, messageId, input, idempotencyKey) {
-          const r = yield* replyContext(principal, messageId, Boolean(input.replyAll))
-          const original = r.original
-          const header = `On ${original.createdAt.toUTCString()}, ${formatAddress({ name: original.fromName, address: original.fromAddress })} wrote:`
-          const body = input.text ?? (input.html ? htmlToText(input.html) : "")
-          const html = input.html
-            ? `${input.html}<br><div style="color:#666">${escapeHtml(header)}</div><blockquote style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">${original.html ?? escapeHtml(original.text ?? "").replace(/\n/g, "<br>")}</blockquote>`
-            : undefined
-          return yield* sendInternal(
-            principal,
-            {
-              to: r.to,
-              cc: r.cc,
-              subject: r.subject,
-              text: `${body}${quoteText(header, original.safeText ?? original.text ?? (original.html ? htmlToText(original.html) : ""))}`,
-              html,
-              attachments: input.attachments,
-              sendAt: input.sendAt
-            },
-            { ...r.context, idempotencyKey: idempotencyKey ?? input.idempotencyKey }
-          )
-        }),
-
-        forward: Effect.fn("Mail.forward")(function* (principal, messageId, input, idempotencyKey) {
-          const original = yield* requireMessage(principal, messageId)
-          const [inbox] = yield* db.use((d) => d.select().from(inboxes).where(eq(inboxes.id, original.inboxId)).limit(1))
-          if (!inbox) return yield* new NotFound({ message: "Inbox not found.", resource: "inbox" })
-          const content = yield* forwardContent(original)
-          return yield* sendInternal(
-            principal,
-            { to: input.to, subject: content.subject, text: `${input.text ?? ""}${content.text}`, html: content.html(input.text), attachments: content.files, sendAt: input.sendAt },
-            { inbox, threadId: original.threadId, references: original.rfcMessageId ? [original.rfcMessageId] : [], idempotencyKey: idempotencyKey ?? input.idempotencyKey }
-          )
-        }),
-
-        forwardCopy,
-
-        cancelScheduled: Effect.fn("Mail.cancelScheduled")(function* (principal, messageId) {
-          yield* requireOutbound(principal, messageId, ["scheduled"], "cancelled")
-          const row = yield* transition(messageId, ["scheduled"], { status: "draft", sendAt: null })
-          if (!row) return yield* new Conflict({ message: "This message is already being sent." })
-          yield* events.publish({ type: "message.status", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-          return yield* fullMessage(row)
-        }),
-
-        createDraft: Effect.fn("Mail.createDraft")(function* (principal, input) {
-          if (input.replyToMessageId) {
-            const r = yield* replyContext(principal, input.replyToMessageId, Boolean(input.replyAll))
-            const { row } = yield* createOutbound(
-              principal,
-              { ...input, to: input.to ?? r.to, cc: input.cc ?? r.cc, subject: input.subject ?? r.subject },
-              r.context,
-              "draft"
-            )
-            return yield* fullMessage(row)
-          }
-          const { row } = yield* createOutbound(principal, input, {}, "draft")
-          return yield* fullMessage(row)
-        }),
-
-        updateDraft: Effect.fn("Mail.updateDraft")(function* (principal, messageId, input) {
-          const current = yield* requireOutbound(principal, messageId, ["draft"], "edited")
-          const set: Partial<typeof messages.$inferInsert> = {}
-          if (input.to !== undefined || input.cc !== undefined || input.bcc !== undefined || input.replyTo !== undefined) {
-            const r = yield* parseRecipients({
-              to: input.to ?? current.to.map(formatAddress),
-              cc: input.cc ?? current.cc.map(formatAddress),
-              bcc: input.bcc ?? current.bcc.map(formatAddress),
-              replyTo: input.replyTo ?? current.replyTo.map(formatAddress)
-            })
-            Object.assign(set, r)
-          }
-          // A thread belongs to one inbox. When the draft changes inbox it takes its own thread along,
-          // or starts a new one if it was a reply, so the old inbox's conversation never shows
-          // another inbox's mail.
-          let move: { inboxId: string; newThreadId: string | null } | null = null
-          if (input.from !== undefined) {
-            const inbox = yield* resolveSender(principal, input.from)
-            if (inbox.id !== current.inboxId) {
-              const [others] = yield* db.use((d) =>
-                d.select({ n: count() }).from(messages).where(and(eq(messages.threadId, current.threadId), sql`${messages.id} <> ${current.id}`))
-              )
-              move = { inboxId: inbox.id, newThreadId: (others?.n ?? 0) === 0 ? null : newId("thr") }
-              if (move.newThreadId) set.threadId = move.newThreadId
-            }
-            set.inboxId = inbox.id
-            set.fromAddress = inbox.address
-            set.fromName = inbox.displayName
-          }
-          if (input.subject !== undefined) set.subject = input.subject.replace(/[\r\n]+/g, " ").trim()
-          if (input.text !== undefined || input.html !== undefined) {
-            const html = input.html !== undefined ? input.html : current.html
-            const text = input.text !== undefined ? input.text : html ? htmlToText(html) : current.text
-            set.text = text
-            set.html = html
-            set.snippet = makeSnippet(text, html)
-          }
-          const files = input.attachments !== undefined ? yield* decodeFiles(input.attachments) : null
-          if (files || input.text !== undefined || input.html !== undefined) {
-            const kept = files
-              ? files.reduce((n, f) => n + f.content.byteLength, 0)
-              : ((yield* db.use((d) => d.select({ n: sql<number>`coalesce(sum(${attachments.size}), 0)::int` }).from(attachments).where(eq(attachments.messageId, current.id))))[0]?.n ?? 0)
-            if (files && files.length > MAX_ATTACHMENTS)
-              return yield* new InvalidRequest({ message: `At most ${MAX_ATTACHMENTS} attachments per message.`, field: "attachments" })
-            const text = set.text !== undefined ? set.text : current.text
-            const html = set.html !== undefined ? set.html : current.html
-            yield* quota.checkMessageSize(current.userId, kept + Buffer.byteLength(text ?? "") + Buffer.byteLength(html ?? ""))
-          }
-          const prepared = files ? yield* prepareAttachments(current.userId, current.id, files) : null
-          // The status check and the attachment swap commit together, so a draft that is sent
-          // while it's being edited keeps the attachments it was sent with.
-          const row = yield* db
-            .transaction(
-              Effect.gen(function* () {
-                const nextSubject = set.subject ?? current.subject
-                if (move?.newThreadId) {
-                  const threadId = move.newThreadId
-                  yield* db.use((d) => d.insert(threads).values({ id: threadId, userId: current.userId, inboxId: move.inboxId, subject: nextSubject }))
-                }
-                const locked = yield* transition(messageId, ["draft"], Object.keys(set).length ? set : { status: "draft" })
-                if (!locked) {
-                  if (move?.newThreadId) yield* db.use((d) => d.delete(threads).where(eq(threads.id, move.newThreadId!)))
-                  return null
-                }
-                if (move && !move.newThreadId) {
-                  yield* db.use((d) => d.update(threads).set({ inboxId: move.inboxId, subject: nextSubject }).where(eq(threads.id, current.threadId)))
-                } else if (!move && set.subject !== undefined) {
-                  const [others] = yield* db.use((d) =>
-                    d.select({ n: count() }).from(messages).where(and(eq(messages.threadId, current.threadId), sql`${messages.id} <> ${current.id}`))
-                  )
-                  if ((others?.n ?? 0) === 0) {
-                    yield* db.use((d) => d.update(threads).set({ subject: nextSubject }).where(eq(threads.id, current.threadId)))
-                  }
-                }
-                if (prepared) {
-                  yield* db.use((d) => d.delete(attachments).where(eq(attachments.messageId, current.id)))
-                  if (prepared.rows.length) yield* db.use((d) => d.insert(attachments).values(prepared.rows))
-                }
-                return locked
-              })
-            )
-            .pipe(Effect.onError(() => prepared?.cleanup ?? Effect.void))
-          if (!row) {
-            if (prepared) yield* prepared.cleanup
-            return yield* new Conflict({ message: "This draft was sent or deleted meanwhile." })
-          }
-          if (move?.newThreadId) yield* refreshThread(current.threadId)
-          yield* events.publish({ type: "message.updated", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-          return yield* fullMessage(row)
-        }),
-
-        deleteDraft: Effect.fn("Mail.deleteDraft")(function* (principal, messageId) {
-          const row = yield* requireOutbound(principal, messageId, ["draft", "scheduled", "rejected"], "deleted")
-          yield* db.use((d) => d.delete(messages).where(and(eq(messages.id, row.id), inArray(messages.status, ["draft", "scheduled", "rejected"]))))
-          yield* refreshThread(row.threadId)
-          yield* events.publish({ type: "message.deleted", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-        }),
-
-        sendDraft: Effect.fn("Mail.sendDraft")(function* (principal, messageId, sendAtInput) {
-          const draft = yield* requireOutbound(principal, messageId, ["draft"], "sent")
-          const [inbox] = yield* db.use((d) => d.select().from(inboxes).where(eq(inboxes.id, draft.inboxId)))
-          if (!inbox) return yield* new NotFound({ message: "Inbox not found.", resource: "inbox" })
-          const agent = yield* loadAgentFor(inbox)
-          if (inbox.status !== "active" || agent.status !== "active")
-            return yield* new Forbidden({ message: inactiveMessage(inbox) })
-          if (agent.sendingPausedAt) return yield* new Forbidden({ message: pausedMessage(agent) })
-          const [att] = yield* db.use((d) => d.select({ n: count() }).from(attachments).where(eq(attachments.messageId, draft.id)))
-          const all = yield* assertSendable(
-            { to: draft.to.map((a) => ({ name: a.name ?? null, address: a.address })), cc: [], bcc: [...draft.cc, ...draft.bcc].map((a) => ({ name: a.name ?? null, address: a.address })), replyTo: [] },
-            { text: draft.text, html: draft.html, attachmentCount: att?.n ?? 0 }
-          )
-          const sendAt = yield* parseSendAt(sendAtInput)
-          const heldReason = yield* approvalReason(principal, agent, inbox, all.map((a) => a.address), (att?.n ?? 0) > 0)
-          const status: OutboundStatus = heldReason ? "pending_approval" : sendAt ? "scheduled" : "sending"
-          const row = yield* transition(draft.id, ["draft"], { status, sendAt, heldReason, sendingAt: status === "sending" ? new Date() : null })
-          if (!row) return yield* new Conflict({ message: "This draft was already sent." })
-          if (status === "sending") return yield* dispatch(row)
-          if (heldReason) yield* notifyHeld(row, heldReason)
-          else yield* events.publish({ type: "message.status", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-          return yield* fullMessage(row)
-        }),
-
-        listApprovals: Effect.fn("Mail.listApprovals")(function* (principal) {
-          yield* requireAccount(principal, "review held messages")
-          const rows = yield* db.use((d) =>
-            d
-              .select()
-              .from(messages)
-              .where(and(eq(messages.userId, principal.userId), eq(messages.status, "pending_approval")))
-              .orderBy(asc(messages.createdAt))
-              .limit(100)
-          )
-          const atts = yield* loadAttachments(rows.map((r) => r.id))
-          return rows.map((row) => toMessage(row, atts.filter((a) => a.messageId === row.id)))
-        }),
-
-        approve: Effect.fn("Mail.approve")(function* (principal, messageId) {
-          yield* requireAccount(principal, "approve messages")
-          const held = yield* requireOutbound(principal, messageId, ["pending_approval"], "approved")
-          const [heldInbox] = yield* db.use((d) => d.select().from(inboxes).where(eq(inboxes.id, held.inboxId)))
-          if (heldInbox) {
-            const agent = yield* loadAgentFor(heldInbox)
-            if (agent.sendingPausedAt) return yield* new Forbidden({ message: pausedMessage(agent) })
-            if (heldInbox.status !== "active" || agent.status !== "active") return yield* new Forbidden({ message: inactiveMessage(heldInbox) })
-          }
-          const scheduled = held.sendAt !== null && held.sendAt.getTime() > Date.now() + 5_000
-          const row = yield* transition(held.id, ["pending_approval"], {
-            status: scheduled ? "scheduled" : "sending",
-            sendingAt: scheduled ? null : new Date(),
-            decidedBy: principal.email || principal.userId,
-            decidedAt: new Date()
-          })
-          if (!row) return yield* new Conflict({ message: "This message was already decided." })
-          const [inbox] = yield* db.use((d) => d.select().from(inboxes).where(eq(inboxes.id, row.inboxId)))
-          if (inbox) {
-            const attachmentCount = yield* attachmentCountOf(row.id)
-            yield* webhooks.enqueue(inbox.agentId, "message.approved", { inbox: { id: inbox.id, address: inbox.address }, message: toMessageSummary(row, attachmentCount) })
-          }
-          if (!scheduled) return yield* dispatch(row)
-          yield* events.publish({ type: "message.status", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-          return yield* fullMessage(row)
-        }),
-
-        reject: Effect.fn("Mail.reject")(function* (principal, messageId, reason) {
-          yield* requireAccount(principal, "reject messages")
-          yield* requireOutbound(principal, messageId, ["pending_approval"], "rejected")
-          const row = yield* transition(messageId, ["pending_approval"], {
-            status: "rejected",
-            error: reason?.trim() ? `Rejected: ${reason.trim().slice(0, 500)}` : "Rejected by a human reviewer.",
-            decidedBy: principal.email || principal.userId,
-            decidedAt: new Date()
-          })
-          if (!row) return yield* new Conflict({ message: "This message was already decided." })
-          yield* events.publish({ type: "message.status", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-          const [inbox] = yield* db.use((d) => d.select().from(inboxes).where(eq(inboxes.id, row.inboxId)))
-          if (inbox) {
-            const attachmentCount = yield* attachmentCountOf(row.id)
-            yield* webhooks.enqueue(inbox.agentId, "message.rejected", {
-              inbox: { id: inbox.id, address: inbox.address },
-              message: toMessageSummary(row, attachmentCount),
-              reason: reason ?? null
-            })
-          }
-          return yield* fullMessage(row)
-        }),
-
-        processScheduled: Effect.gen(function* () {
-          const due = yield* db.transaction(
-            db.use(async (d) => {
-              const ids = await d
-                .select({ id: messages.id })
-                .from(messages)
-                .where(
-                  and(
-                    eq(messages.status, "scheduled"),
-                    lte(messages.sendAt, new Date()),
-                    // Scheduled mail from paused agents and inboxes waits until a human resumes them.
-                    sql`not exists (select 1 from ${inboxes} join ${agents} on ${agents.id} = ${inboxes.agentId} where ${inboxes.id} = ${messages.inboxId} and (${agents.sendingPausedAt} is not null or ${agents.status} = 'paused' or ${inboxes.status} = 'paused'))`
-                  )
-                )
-                .orderBy(asc(messages.sendAt))
-                .limit(20)
-                .for("update", { skipLocked: true })
-              if (ids.length === 0) return []
-              return d
-                .update(messages)
-                .set({ status: "sending", sendingAt: new Date() })
-                .where(inArray(messages.id, ids.map((r) => r.id)))
-                .returning()
-            })
-          )
-          yield* Effect.forEach(
-            due,
-            (row) =>
-              dispatch(row).pipe(
-                Effect.catch((error) => Effect.logWarning(`Scheduled message ${row.id} failed: ${error.message}`)),
-                Effect.catchDefect((defect) =>
-                  Effect.gen(function* () {
-                    yield* Effect.logError("Scheduled dispatch crashed", defect)
-                    yield* db.use((d) => d.update(messages).set({ status: "failed", error: "Internal error while sending." }).where(eq(messages.id, row.id)))
-                  })
-                )
-              ),
-            { concurrency: 4, discard: true }
-          )
-          return due.length
-        }),
-
-        recoverInterrupted: Effect.gen(function* () {
-          const stuck = yield* db.use((d) =>
-            d
-              .update(messages)
-              .set({
-                status: "failed",
-                // The Message-ID is written when quota is reserved, just before the hand-off to SES.
-                error: sql`case when ${messages.rfcMessageId} is null
-                  then 'Sending was interrupted before this message went out. It is safe to send it again.'
-                  else 'Sending was interrupted. This message may already have been delivered, so check before sending it again.' end`
-              })
-              .where(
-                and(
-                  eq(messages.status, "sending"),
-                  sql`coalesce(${messages.sendingAt}, ${messages.createdAt}) < now() - make_interval(mins => ${SENDING_TIMEOUT_MINUTES})`
-                )
-              )
-              .returning({ id: messages.id, userId: messages.userId, inboxId: messages.inboxId, threadId: messages.threadId })
-          )
-          for (const row of stuck) {
-            yield* Effect.logWarning(`Message ${row.id} was stuck in sending and has been marked failed`)
-            yield* events.publish({ type: "message.status", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-          }
-          return stuck.length
-        }),
-
-        wait: Effect.fn("Mail.wait")(function* (principal, options) {
-          const timeoutMs = Math.min(Math.max(options.timeout ?? 30, 1), 60) * 1000
-          const deadline = Date.now() + timeoutMs
-          // Default to "now" by the database clock, so app/DB clock skew can't drop or replay messages.
-          const dbNow = yield* db.use((d) => d.execute<{ now: string }>(sql`select now()::text as now`))
-          const sinceParsed = options.since ? new Date(options.since) : new Date(String(dbNow[0]?.now))
-          const since = Number.isNaN(sinceParsed.getTime()) ? new Date(String(dbNow[0]?.now)) : sinceParsed
-          const inbox = options.inboxId ? yield* agentsService.requireInbox(principal, options.inboxId) : null
-
-          const check = db
-            .use((d) =>
-              d
-                .select()
-                .from(messages)
-                .where(
-                  and(
-                    scopeCondition(principal),
-                    eq(messages.direction, "inbound"),
-                    gt(messages.createdAt, since),
-                    inbox ? eq(messages.inboxId, inbox.id) : undefined,
-                    options.from ? ilike(messages.fromAddress, `%${escapeLike(options.from)}%`) : undefined,
-                    options.subject ? ilike(messages.subject, `%${escapeLike(options.subject)}%`) : undefined
-                  )
-                )
-                .orderBy(asc(messages.createdAt))
-                .limit(1)
-            )
-            .pipe(Effect.map((rows) => rows[0] ?? null))
-
-          return yield* Effect.scoped(
-            Effect.gen(function* () {
-              const subscription = yield* events.subscribe
-              while (Date.now() < deadline) {
-                const found = yield* check
-                if (found) return { message: yield* fullMessage(found), timedOut: false }
-                yield* PubSub.take(subscription).pipe(Effect.timeoutOption(Math.max(1, Math.min(2000, deadline - Date.now()))))
-              }
-              const last = yield* check
-              return last ? { message: yield* fullMessage(last), timedOut: false } : { message: null, timedOut: true }
-            })
-          )
-        }),
-
-        listThreads: Effect.fn("Mail.listThreads")(function* (principal, filters) {
-          const limit = Math.min(Math.max(filters.limit ?? 25, 1), 100)
-          const agentScope = principal.agentId ?? filters.agentId
-          const cursor = filters.cursor ? decodeCursor(filters.cursor) : null
-          const rows = yield* db.use((d) =>
-            d
-              .select()
-              .from(threads)
-              .where(
-                and(
-                  eq(threads.userId, principal.userId),
-                  gt(threads.messageCount, 0),
-                  filters.inboxId ? eq(threads.inboxId, filters.inboxId) : undefined,
-                  agentScope ? inArray(threads.inboxId, db_inboxIdsForAgent(agentScope)) : undefined,
-                  cursor
-                    ? or(lt(threads.lastMessageAt, cursor.createdAt), and(eq(threads.lastMessageAt, cursor.createdAt), lt(threads.id, cursor.id)))
-                    : undefined
-                )
-              )
-              .orderBy(desc(threads.lastMessageAt), desc(threads.id))
-              .limit(limit + 1)
-          )
-          const page = rows.slice(0, limit)
-          const last = page[page.length - 1]
-          return {
-            threads: page.map(toThread),
-            nextCursor: rows.length > limit && last ? encodeCursor({ createdAt: last.lastMessageAt, id: last.id }) : null
-          }
-        }),
-
-        getThread: Effect.fn("Mail.getThread")(function* (principal, threadId) {
-          const [thread] = yield* db.use((d) =>
-            d.select().from(threads).where(and(eq(threads.id, threadId), eq(threads.userId, principal.userId))).limit(1)
-          )
-          if (!thread) return yield* new NotFound({ message: "Thread not found.", resource: "thread" })
-          if (principal.agentId) {
-            const [inbox] = yield* db.use((d) => d.select({ agentId: inboxes.agentId }).from(inboxes).where(eq(inboxes.id, thread.inboxId)))
-            if (inbox?.agentId !== principal.agentId) return yield* new NotFound({ message: "Thread not found.", resource: "thread" })
-          }
-          const rows = yield* db.use((d) => d.select().from(messages).where(eq(messages.threadId, threadId)).orderBy(asc(messages.createdAt)))
-          const atts = yield* loadAttachments(rows.map((r) => r.id))
-          return {
-            ...toThread(thread),
-            messages: rows.map((row) => toMessage(row, atts.filter((a) => a.messageId === row.id)))
-          }
-        }),
-
-        ingestRaw: (raw, recipients, verdicts = {}) =>
-          Effect.gen(function* () {
-            const parsed = yield* Effect.promise(() => parseMime(raw))
-            if (isAutoReply(parsed.headers)) yield* Effect.logDebug(`Auto-submitted message from ${parsed.from.address}`)
-            return yield* ingestParsed(parsed, recipients, verdicts)
-          }),
-
-        applyDeliveryEvent: (providerMessageId, event, detail) =>
-          Effect.gen(function* () {
-            const [row] = yield* db.use((d) => d.select().from(messages).where(eq(messages.providerMessageId, providerMessageId)).limit(1))
-            if (!row) return
-            // One message can have several recipients, and their events arrive in any order. A bounce or
-            // complaint is never downgraded by a later delivery to someone else, and a complaint outranks a bounce.
-            const replaceable: ReadonlyArray<OutboundStatus> =
-              event === "delivered" ? ["sending", "sent"] : event === "bounced" ? ["sending", "sent", "delivered"] : ["sending", "sent", "delivered", "bounced"]
-            const updated = yield* transition(row.id, replaceable, { status: event, error: event === "delivered" ? row.error : detail })
-            const [inbox] = yield* db.use((d) => d.select().from(inboxes).where(eq(inboxes.id, row.inboxId)))
-            if (updated) {
-              yield* events.publish({ type: "message.status", userId: row.userId, inboxId: row.inboxId, messageId: row.id, threadId: row.threadId })
-              if (inbox && event !== "delivered") yield* reputation.evaluate(inbox.agentId)
-            }
-            // The webhook still fires for every event, so an agent hears about each recipient.
-            if (inbox) {
-              const attachmentCount = yield* attachmentCountOf(row.id)
-              yield* webhooks.enqueue(inbox.agentId, `message.${event}`, {
-                inbox: { id: inbox.id, address: inbox.address },
-                message: toMessageSummary(updated ?? row, attachmentCount),
-                detail
-              })
-            }
-          })
-      })
+const resolveThread = async (inbox: InboxRow, parsed: ParsedEmail, init?: { snippet: string; participants: Address[]; unread: number; now: Date }) => {
+  const d = db(), ids = [...new Set([parsed.inReplyTo, ...parsed.references].filter((x): x is string => Boolean(x)))]
+  if (ids.length) {
+    const pids = ids.map((id) => /^<([^@>]+)@[a-z0-9.-]*amazonses\.com>$/i.exec(id)?.[1] ?? null).filter((x): x is string => Boolean(x))
+    const [m] = await d.select({ threadId: messages.threadId }).from(messages).where(and(eq(messages.inboxId, inbox.id), or(inArray(messages.rfcMessageId, ids), inArray(messages.altMessageId, ids), pids.length ? inArray(messages.providerMessageId, pids) : undefined))).orderBy(desc(messages.createdAt)).limit(1)
+    if (m) return { threadId: m.threadId, created: false }
+  }
+  const key = subjectKey(parsed.subject)
+  if (key && key !== parsed.subject.trim().toLowerCase()) {
+    const hit = (await d.select().from(threads).where(and(eq(threads.inboxId, inbox.id), gt(threads.lastMessageAt, new Date(Date.now() - 30 * 86_400_000)))).orderBy(desc(threads.lastMessageAt)).limit(50)).find((t) => subjectKey(t.subject) === key && t.participants.some((p) => p.address === parsed.from.address))
+    if (hit) return { threadId: hit.id, created: false }
+  }
+  const id = newId("thr")
+  await d.insert(threads).values({ id, userId: inbox.userId, inboxId: inbox.id, subject: parsed.subject, ...(init ? { snippet: init.snippet, participants: init.participants, messageCount: 1, unreadCount: init.unread, lastMessageAt: init.now } : {}) })
+  return { threadId: id, created: true }
+}
+
+const lookupInboxesBatch = async (addrs: ReadonlyArray<string>): Promise<Map<string, LookupMatch>> => {
+  const parsed: Array<{ raw: string; base: string; tag: string | null }> = [], out = new Map<string, LookupMatch>()
+  for (const raw of addrs) { const lo = raw.toLowerCase(), at = lo.lastIndexOf("@"); if (at <= 0) continue; const l = lo.slice(0, at), pl = l.indexOf("+"); parsed.push({ raw, base: `${pl >= 0 ? l.slice(0, pl) : l}@${lo.slice(at + 1)}`, tag: pl >= 0 ? l.slice(pl + 1) : null }) }
+  if (!parsed.length) return out
+  const rows = await db().select({ inbox: inboxes, agentStatus: agents.status, webhookUrl: agents.webhookUrl, plan: user.plan, receivedThisMonth: sql<number>`coalesce((select sum(received)::int from ${usageDaily} where user_id = ${inboxes.userId} and day >= ${utcMonthStart()}), 0)` })
+    .from(inboxes).innerJoin(agents, eq(agents.id, inboxes.agentId)).innerJoin(user, eq(user.id, inboxes.userId)).where(inArray(inboxes.address, [...new Set(parsed.map((p) => p.base))]))
+  const byAddr = new Map(rows.map((r) => [r.inbox.address, r]))
+  for (const p of parsed) { const h = byAddr.get(p.base); if (h) out.set(p.raw, { ...h, tag: p.tag }) }
+  return out
+}
+
+const evaluateRules = async (inbox: InboxRow, parsed: ParsedEmail) => {
+  const rules = await db().select().from(inboxRules).where(and(eq(inboxRules.inboxId, inbox.id), eq(inboxRules.enabled, true))).orderBy(asc(inboxRules.position), asc(inboxRules.createdAt))
+  if (!rules.length) return { accept: true, labels: [] as string[], forwards: [] as string[], webhooks: [] as string[] }
+  const sender = parsed.from.address.toLowerCase(), dom = sender.split("@")[1] ?? "", subj = parsed.subject.toLowerCase()
+  const hit = (r: (typeof rules)[number]) => r.field === "sender" ? sender === r.value : r.field === "domain" ? dom === r.value || dom.endsWith(`.${r.value}`) : subj.includes(r.value.toLowerCase())
+  const dec = rules.find((r) => (r.action === "allow" || r.action === "block") && hit(r))?.action ?? null, acting = rules.filter(hit), pick = (a: string) => acting.filter((r) => r.action === a && r.target).map((r) => r.target!)
+  return { accept: dec === "allow" || (dec === null && !rules.some((r) => r.action === "allow")), labels: pick("label"), forwards: pick("forward"), webhooks: pick("webhook") }
+}
+
+const deliverToInbox = async (match: LookupMatch, parsed: ParsedEmail, opts: { verdicts: Verdicts; internal?: boolean }) => {
+  const { inbox } = match, d = db()
+  if (inbox.expiresAt && inbox.expiresAt.getTime() < Date.now()) return null
+  const inCount = () => d.select({ n: count() }).from(messages).where(and(eq(messages.inboxId, inbox.id), eq(messages.direction, "inbound"))).then((r) => r[0]?.n ?? 0)
+  if (inbox.maxMessages !== null && (await inCount()) >= inbox.maxMessages) return null
+  if (parsed.messageId) { const [dup] = await d.select({ id: messages.id }).from(messages).where(and(eq(messages.rfcMessageId, parsed.messageId), eq(messages.inboxId, inbox.id), eq(messages.direction, "inbound"))).limit(1); if (dup) return dup.id }
+  const ruling = await evaluateRules(inbox, parsed); if (!ruling.accept) return null
+  if (!(await quotaService.admitInbound(inbox.userId, parsed.sizeBytes, { plan: match.plan, receivedThisMonth: match.receivedThisMonth })).ok) { await quotaService.recordDropped(inbox.userId, 1); return null }
+
+  const messageId = newId("msg"), hasVirus = opts.verdicts.virus?.toUpperCase() === "FAIL", isSpam = opts.verdicts.spam?.toUpperCase() === "FAIL" || hasVirus
+  const scan = analyzeSecurity(parsed.subject, parsed.text, parsed.html), sender = senderAuthentication(opts.verdicts, opts.internal ?? false)
+  scan.security = withSenderAuth(scan.security, sender, hasVirus)
+  const calendars = hasVirus ? [] : parsed.attachments.filter((a) => isCalendar(a.contentType, a.filename)).map((a) => a.content.toString("utf8"))
+  const files = hasVirus ? parsed.attachments.map((a) => ({ ...a, extractedText: null, quarantined: true })) : await Promise.all(parsed.attachments.map(async (a) => ({ ...a, extractedText: await attachmentText(a.contentType, a.filename, a.content) })))
+  const rawEx = extract(parsed.subject, scan.safeText, scan.visibleHtml, { calendars, merchant: parsed.from.name || parsed.from.address.split("@")[1] || null })
+  const prepared = await prepareAtts(inbox.userId, messageId, files), snippet = makeSnippet(scan.safeText, null), now = new Date()
+
+  let inserted: MessageRow
+  try {
+    inserted = await withTransaction(async () => {
+      const tx = db(), { threadId, created } = await resolveThread(inbox, parsed, { snippet, participants: [parsed.from, ...parsed.to.filter((t) => t.address !== parsed.from.address)].slice(0, 20), unread: isSpam ? 0 : 1, now })
+      const [row] = await tx.insert(messages).values({ id: messageId, userId: inbox.userId, inboxId: inbox.id, threadId, direction: "inbound", status: "received", rfcMessageId: parsed.messageId, inReplyTo: parsed.inReplyTo, references: parsed.references, fromAddress: parsed.from.address, fromName: parsed.from.name ?? null, to: parsed.to, cc: parsed.cc, replyTo: parsed.replyTo, subject: parsed.subject, text: parsed.text, html: parsed.html, snippet, headers: parsed.headers, extracted: sender === "failed" ? withholdSensitive(rawEx) : rawEx, security: scan.security, safeText: scan.safeText, verdicts: opts.verdicts, labels: [...new Set([...(match.tag ? [match.tag] : []), ...ruling.labels])], isSpam, sizeBytes: parsed.sizeBytes, createdAt: now }).returning()
+      if (prepared.rows.length) await tx.insert(attachments).values(prepared.rows)
+      if (!created) await refreshThread(threadId)
+      await tx.update(inboxes).set({ lastMessageAt: now }).where(eq(inboxes.id, inbox.id))
+      await quotaService.recordReceived(inbox.userId, 1)
+      return row!
     })
-  )
+  } catch (e) { await prepared.cleanup().catch(() => {}); throw e }
+
+  pub("message.received", inserted)
+  if (!isSpam) await hook(inbox, match.webhookUrl, "message.received", inserted, undefined, parsed.attachments.length)
+  for (const url of ruling.webhooks) await webhooksService.enqueue(inbox.agentId, "message.received", { inbox: { id: inbox.id, address: inbox.address }, message: toMessageSummary(inserted, parsed.attachments.length) }, url, { url: match.webhookUrl, userId: inbox.userId })
+  for (const to of ruling.forwards) void mailService.forwardCopy(messageId, to).catch(() => {})
+  if (inbox.maxMessages !== null && (await inCount()) >= inbox.maxMessages) await d.update(inboxes).set({ status: "closed" }).where(eq(inboxes.id, inbox.id))
+  return messageId
 }
 
-/** Background fiber that releases scheduled mail when it's due. */
-export const ScheduledSendWorker = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const mail = yield* Mail
-    yield* mail.processScheduled.pipe(
-      Effect.catchCause((cause) => Effect.logError("Scheduled send tick failed", cause)),
-      Effect.repeat(Schedule.spaced("10 seconds")),
-      Effect.forkScoped
-    )
-    yield* mail.recoverInterrupted.pipe(
-      Effect.catchCause((cause) => Effect.logError("Interrupted-send recovery failed", cause)),
-      Effect.repeat(Schedule.spaced("1 minute")),
-      Effect.delay("45 seconds"),
-      Effect.forkScoped
-    )
-  })
-)
+const forwardContent = async (o: MessageRow) => {
+  const files = await loadAttFiles(o.id, o.attachmentCount), hdr = `---------- Forwarded message ---------\nFrom: ${formatAddress({ name: o.fromName, address: o.fromAddress })}\nDate: ${o.createdAt.toUTCString()}\nSubject: ${o.subject}\nTo: ${o.to.map(formatAddress).join(", ")}`
+  return { subject: /^fwd?:/i.test(o.subject) ? o.subject : `Fwd: ${o.subject}`, files, text: `\n\n${hdr}\n\n${o.safeText ?? o.text ?? (o.html ? htmlToText(o.html) : "")}`, html: (note?: string) => o.html ? `${note ? `<p>${escapeHtml(note).replace(/\n/g, "<br>")}</p>` : ""}<div style="color:#666;white-space:pre-line">${escapeHtml(hdr)}</div><br>${o.html}` : undefined }
+}
+const replyCtx = async (p: D.Principal, id: string, replyAll: boolean) => {
+  const o = await requireMsg(p, id), inbox = await getInbox(o.inboxId) ?? nf("inbox")
+  const primary: Address[] = o.direction === "inbound" ? (o.replyTo.length ? o.replyTo : [{ name: o.fromName, address: o.fromAddress }]) : o.to
+  const pset = new Set(primary.map((a) => a.address)), cc = replyAll ? [...o.to, ...o.cc].filter((a) => a.address !== inbox.address && !pset.has(a.address)) : []
+  return { o, to: primary.map(formatAddress), cc: cc.map(formatAddress), subject: /^re:/i.test(o.subject) ? o.subject : `Re: ${o.subject}`, ctx: { inbox, threadId: o.threadId, inReplyTo: o.rfcMessageId, references: [...o.references, ...(o.rfcMessageId ? [o.rfcMessageId] : [])].slice(-20) } satisfies SendCtx }
+}
+
+const createOutbound = async (p: D.Principal, input: OutgoingInput, ctx: SendCtx, mode: "send" | "draft") => {
+  const inbox = ctx.inbox ?? (await resolveSender(p, input.from))
+  if (!canAccessAgent(p, inbox.agentId)) nf("inbox")
+  const [ap] = await db().select({ agent: agents, plan: user.plan }).from(agents).innerJoin(user, eq(user.id, agents.userId)).where(eq(agents.id, inbox.agentId)).limit(1)
+  const agent = ap!.agent; if (mode === "send") assertCanSend(inbox, agent)
+  const recips = parseRecipients(input), files = decodeFiles(input.attachments), subject = cleanSubj(input.subject)
+  const text = input.text ?? (input.html ? htmlToText(input.html) : null), sendAt = parseSendAt(input.sendAt), headers = cleanHeaders(input.headers, ctx.trustedHeaders)
+  if (files.length > 25) inv("At most 25 attachments.", "attachments")
+  const bytes = files.reduce((n, f) => n + f.content.byteLength, bLen(text) + bLen(input.html))
+  await quotaService.checkMessageSize(inbox.userId, bytes, ap!.plan)
+
+  let status: OutboundStatus = "draft", heldReason: string | null = null
+  if (mode === "send") {
+    const all = await assertSendable(recips, { text, html: input.html ?? null, attachmentCount: files.length })
+    heldReason = await approvalReason(p, agent, inbox, all.map((a) => a.address), files.length > 0)
+    status = heldReason ? "pending_approval" : sendAt ? "scheduled" : "sending"
+  }
+  const messageId = newId("msg"), prepared = await prepareAtts(inbox.userId, messageId, files), snippet = makeSnippet(text, input.html), now = new Date()
+  let row: MessageRow | null
+  try {
+    row = await withTransaction(async () => {
+      const tx = db(), threadId = ctx.threadId ?? newId("thr")
+      if (!ctx.threadId) await tx.insert(threads).values({ id: threadId, userId: inbox.userId, inboxId: inbox.id, subject, ...(status === "sending" ? { snippet, participants: [{ name: inbox.displayName, address: inbox.address }, ...recips.to].slice(0, 20), messageCount: 1, unreadCount: 0, lastMessageAt: now } : {}) })
+      const ins = (d: ReturnType<typeof db>) => d.insert(messages).values({ id: messageId, userId: inbox.userId, inboxId: inbox.id, threadId, direction: "outbound", status, inReplyTo: ctx.inReplyTo ?? null, references: ctx.references ?? [], fromAddress: inbox.address, fromName: inbox.displayName, ...recips, subject, text, html: input.html ?? null, snippet, headers, labels: [...(input.labels ?? [])], isRead: true, sendAt, sendingAt: status === "sending" ? now : null, heldReason, idempotencyKey: ctx.idempotencyKey ?? null, sizeBytes: bytes, createdAt: now }).returning()
+      const inserted = ctx.idempotencyKey ? await useUnique(ins) : await ins(tx)
+      if (!inserted) { if (!ctx.threadId) await tx.delete(threads).where(eq(threads.id, threadId)); return null }
+      if (prepared.rows.length) await tx.insert(attachments).values(prepared.rows)
+      if (ctx.threadId) await refreshThread(threadId)
+      return inserted[0]!
+    })
+  } catch (e) { await prepared.cleanup().catch(() => {}); throw e }
+  if (!row) {
+    await prepared.cleanup().catch(() => {})
+    const [ex] = await db().select().from(messages).where(and(eq(messages.userId, inbox.userId), eq(messages.idempotencyKey, ctx.idempotencyKey!))).limit(1)
+    if (!ex || !(await canSeeMsg(p, ex))) conf("Idempotency key already used.")
+    return { row: ex!, heldReason: null, created: false, inbox, agent, plan: ap!.plan, files, attRows: undefined as AttachmentMetaRow[] | undefined, newThread: false }
+  }
+  return { row, heldReason, created: true, inbox, agent, plan: ap!.plan, files, attRows: prepared.rows as AttachmentMetaRow[], newThread: !ctx.threadId }
+}
+
+const dispatch = async (row: MessageRow, pre?: { inbox: InboxRow; agent: AgentRow; plan: string; files: Array<{ filename: string; contentType: string; content: Buffer }>; attRows?: AttachmentMetaRow[]; skipSuppress?: boolean; newThread?: boolean }): Promise<D.MessageT> => {
+  const fail = async (msg: string, refund = 0) => { await setMsg(row.id, { status: "failed", error: msg }); if (refund) await quotaService.refundSends(row.userId, refund); pub("message.status", row) }
+  let inbox: InboxRow, sender: AgentRow, plan = pre?.plan
+  if (pre) { inbox = pre.inbox; sender = pre.agent } else {
+    const res = await loadInboxAgent(row.inboxId) ?? nf("inbox"); inbox = res.inbox; sender = res.agent; plan = res.plan
+    const err = canSendErr(inbox, sender); if (err) { await fail(err); forb(err) }
+  }
+  const all = [...row.to, ...row.cc, ...row.bcc]
+  if (!pre?.skipSuppress) { const sup = await suppressedAmong(all.map((a) => a.address)); if (sup.length) { const m = `Suppressed: ${sup.map((s) => `${s.address} (${s.reason})`).join(", ")}`; await fail(m); inv(m, "to") } }
+  const files = pre ? pre.files : await loadAttFiles(row.id, row.attachmentCount), rfcId = `<${newId("msg").replace("msg_", "")}@${inbox.domain}>`, fromAddr: ParsedAddress = { name: inbox.displayName, address: inbox.address }
+  const localMatches = await lookupInboxesBatch(all.map((a) => a.address)), local: string[] = [], external: string[] = []
+  for (const r of all) (localMatches.has(r.address) ? local : external).push(r.address)
+  const raw = external.length ? await composeMime({ from: fromAddr, to: normA(row.to), cc: normA(row.cc), bcc: [], replyTo: normA(row.replyTo), subject: row.subject, text: row.text, html: row.html, messageId: rfcId, inReplyTo: row.inReplyTo, references: row.references, headers: row.headers, attachments: files }) : null
+  const sizeBytes = raw ? raw.byteLength : files.reduce((n, f) => n + f.content.byteLength, bLen(row.text) + bLen(row.html) + 256)
+  try { await quotaService.checkMessageSize(inbox.userId, sizeBytes, plan) } catch (e) { await fail(e instanceof Error ? e.message : String(e)); throw e }
+  try { await withTransaction(async () => { await quotaService.reserveSends(inbox.userId, all.length); await setMsg(row.id, { rfcMessageId: rfcId, sizeBytes, error: null }) }) } catch (e) { await fail(e instanceof Error ? e.message : String(e)); throw e }
+
+  let providerId: string | null = null
+  if (external.length && raw) { try { providerId = (await mailTransport.send({ from: formatAddress(fromAddr), recipients: external, raw })).providerMessageId } catch (e) { await fail(e instanceof Error ? e.message : String(e), all.length); throw e } }
+  if (local.length) {
+    const parsedLocal: ParsedEmail = { from: fromAddr, to: row.to, cc: row.cc, replyTo: row.replyTo, subject: row.subject, text: row.text, html: row.html, messageId: rfcId, inReplyTo: row.inReplyTo, references: row.references, headers: Object.fromEntries(Object.entries(row.headers).map(([k, v]) => [k.toLowerCase(), v])), attachments: files.map((f) => ({ ...f, contentId: null, inline: false })), sizeBytes }, seen = new Set<string>()
+    for (const addr of local) { const m = localMatches.get(addr); if (!m || seen.has(m.inbox.id)) continue; seen.add(m.inbox.id); if (m.inbox.status === "active" && m.agentStatus === "active") await deliverToInbox(m, parsedLocal, { verdicts: {}, internal: true }) }
+  }
+  const usedSes = mailTransport.name === "ses" && providerId !== null, now = new Date(), sesDom = env.aws.region === "us-east-1" ? "email.amazonses.com" : `${env.aws.region}.amazonses.com`
+  const [sent] = await setMsg(row.id, { status: "sent", providerMessageId: providerId, rfcMessageId: usedSes ? `<${providerId}@${sesDom}>` : rfcId, altMessageId: usedSes ? rfcId : null, createdAt: now }).returning()
+  if (pre?.newThread) await sqlClient`with t as (update threads set last_message_at = ${now.toISOString()}::timestamptz where id = ${row.threadId}) update inboxes set last_message_at = ${now.toISOString()}::timestamptz where id = ${inbox.id}`
+  else await Promise.all([refreshThread(row.threadId), db().update(inboxes).set({ lastMessageAt: now }).where(eq(inboxes.id, inbox.id))])
+  pub("message.sent", row); await hook(inbox, sender.webhookUrl, "message.sent", sent!, undefined, files.length)
+  return fullMsg(sent!, pre?.attRows)
+}
+
+const sendInternal = async (p: D.Principal, input: OutgoingInput, ctx: SendCtx = {}): Promise<D.MessageT> => {
+  if (ctx.idempotencyKey) {
+    if (ctx.idempotencyKey.length > 200) inv("Idempotency key max 200 chars.", "idempotencyKey")
+    const [ex] = await db().select().from(messages).where(and(eq(messages.userId, p.userId), eq(messages.idempotencyKey, ctx.idempotencyKey))).limit(1)
+    if (ex) { if (!(await canSeeMsg(p, ex))) conf("Idempotency key already used."); return fullMsg(ex) }
+  }
+  const out = await createOutbound(p, input, ctx, "send")
+  if (!out.created) return fullMsg(out.row)
+  if (out.row.status === "sending") return dispatch(out.row, { inbox: out.inbox, agent: out.agent, plan: out.plan, files: out.files, attRows: out.attRows, skipSuppress: true, newThread: out.newThread })
+  pub("message.status", out.row)
+  if (out.heldReason) await hook(out.inbox, out.agent.webhookUrl, "message.held", out.row, { reason: out.heldReason })
+  return fullMsg(out.row, out.attRows)
+}
+
+export const mailService = {
+  async list(p: D.Principal, f: ListFilters): Promise<D.MessagePageT> {
+    const limit = Math.min(Math.max(f.limit ?? 25, 1), 100), w = ["user_id = $1"], args: any[] = [p.userId]
+    const add = (expr: string, val?: any) => { if (val !== undefined) args.push(val); w.push(expr.replace("?", `$${args.length}`)) }
+    if (p.agentId) add("inbox_id in (select id from inboxes where agent_id = ?)", p.agentId)
+    if (f.inboxId) { let id = f.inboxId; if (id.includes("@")) { try { id = (await agentsService.requireInbox(p, id)).id } catch { id = "none" } }; add("inbox_id = ?", id) }
+    if (f.agentId) add("inbox_id in (select id from inboxes where agent_id = ?)", f.agentId)
+    if (f.threadId) add("thread_id = ?", f.threadId)
+    if (f.direction) add("direction = ?", f.direction)
+    w.push(FOLDER_W[f.folder ?? "all"]!)
+    if (f.unread) add("is_read = ?", f.unread === "false")
+    if (f.since) { const s = new Date(f.since); if (!Number.isNaN(s.getTime())) add("created_at > ?::timestamptz", s.toISOString()) }
+    if (f.q?.trim()) add("search_text ilike ?", `%${escLike(f.q.trim())}%`)
+    const cur = f.cursor ? decCur(f.cursor) : null
+    if (cur) { args.push(cur.at, cur.id); w.push(`(created_at < $${args.length - 1}::timestamptz or (created_at = $${args.length - 1}::timestamptz and id < $${args.length}))`) }
+    args.push(limit + 1)
+    const fast = !f.inboxId && !f.agentId && !f.threadId && !f.direction && !f.folder && !f.unread && !f.since && !f.cursor
+    const rows = await sqlClient.unsafe(`select ${SUM_SQL} from messages where ${w.join(" and ")} order by created_at desc, id desc limit $${args.length}`, args, { prepare: fast })
+    const page = rows.slice(0, limit)
+    return { messages: page.map((r: any) => toMessageSummary(r)), nextCursor: rows.length > limit ? encCur(page[page.length - 1]!) : null }
+  },
+  async get(p: D.Principal, id: string, markRead = false): Promise<D.MessageT> {
+    if (!markRead) { const [row] = await sqlClient.unsafe(GET_MSG_SQL, [id, p.userId, p.agentId], { prepare: true }); return row ? toMessage(row) : nf("message") }
+    let row = await requireMsg(p, id)
+    if (!row.isRead) { row = (await setMsg(row.id, { isRead: true }).returning())[0]!; await refreshThread(row.threadId); pub("message.updated", row) }
+    return fullMsg(row)
+  },
+  async update(p: D.Principal, id: string, patch: D.UpdateMessagePayloadT): Promise<D.MessageSummaryT> {
+    const row = await requireMsg(p, id), set: Partial<typeof messages.$inferInsert> = {}
+    for (const k of ["isRead", "isStarred", "isArchived", "isSpam"] as const) if (patch[k] !== undefined) set[k] = patch[k]
+    if (patch.labels !== undefined) set.labels = [...new Set(patch.labels.map((l) => l.trim().toLowerCase()).filter(Boolean))].slice(0, 20)
+    const updated = Object.keys(set).length ? (await setMsg(row.id, set).returning())[0]! : row
+    await refreshThread(row.threadId); pub("message.updated", row); return toMessageSummary(updated)
+  },
+  async remove(p: D.Principal, id: string) { const r = await requireMsg(p, id); await db().delete(messages).where(eq(messages.id, r.id)); await refreshThread(r.threadId); pub("message.deleted", r) },
+  async attachment(p: D.Principal, mid: string, aid: string) {
+    await requireMsg(p, mid)
+    const r = (await db().select({ filename: attachments.filename, contentType: attachments.contentType, content: attachments.content, storageKey: attachments.storageKey }).from(attachments).where(and(eq(attachments.id, aid), eq(attachments.messageId, mid))).limit(1))[0] ?? nf("attachment")
+    if (!hasBytes(r)) throw new NotFound({ message: "Attachment quarantined as malware.", resource: "attachment" })
+    return r
+  },
+  send: (p: D.Principal, input: OutgoingInput, ik?: string) => sendInternal(p, input, { idempotencyKey: ik ?? input.idempotencyKey }),
+  async reply(p: D.Principal, id: string, input: D.ReplyPayloadT, ik?: string) {
+    const { o, to, cc, subject, ctx } = await replyCtx(p, id, Boolean(input.replyAll)), hdr = `On ${o.createdAt.toUTCString()}, ${formatAddress({ name: o.fromName, address: o.fromAddress })} wrote:`
+    const html = input.html ? `${input.html}<br><div style="color:#666">${escapeHtml(hdr)}</div><blockquote style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">${o.html ?? escapeHtml(o.text ?? "").replace(/\n/g, "<br>")}</blockquote>` : undefined
+    return sendInternal(p, { to, cc, subject, text: `${input.text ?? (input.html ? htmlToText(input.html) : "")}${quoteText(hdr, o.safeText ?? o.text ?? (o.html ? htmlToText(o.html) : ""))}`, html, attachments: input.attachments, sendAt: input.sendAt }, { ...ctx, idempotencyKey: ik ?? input.idempotencyKey })
+  },
+  async forward(p: D.Principal, id: string, input: D.ForwardPayloadT, ik?: string) {
+    const o = await requireMsg(p, id), inbox = await getInbox(o.inboxId) ?? nf("inbox"), c = await forwardContent(o)
+    return sendInternal(p, { to: input.to, subject: c.subject, text: `${input.text ?? ""}${c.text}`, html: c.html(input.text), attachments: c.files, sendAt: input.sendAt }, { inbox, threadId: o.threadId, references: o.rfcMessageId ? [o.rfcMessageId] : [], idempotencyKey: ik ?? input.idempotencyKey })
+  },
+  async forwardCopy(id: string, to: string) {
+    const [o] = await db().select().from(messages).where(eq(messages.id, id)).limit(1), inbox = o && await getInbox(o.inboxId)
+    if (!o || !inbox) return
+    const hops = Math.max(0, Number.parseInt(o.headers["x-agmx-forward-hops"] ?? "0", 10) || 0)
+    if (hops >= 3 || /^auto-replied/i.test(o.headers["auto-submitted"] ?? "") || /auto_reply/i.test(o.headers["precedence"] ?? "")) return
+    const c = await forwardContent(o)
+    await sendInternal({ userId: inbox.userId, email: "", role: "user", plan: "free", kind: "account_key", agentId: null, apiKeyId: null }, { to, subject: c.subject, text: c.text, html: c.html(undefined), attachments: c.files }, { inbox, trustedHeaders: { "Auto-Submitted": "auto-forwarded", "X-AGMX-Forward-Hops": String(hops + 1) } }).catch(() => {})
+  },
+  async cancelScheduled(p: D.Principal, id: string) { await requireOut(p, id, ["scheduled"], "cancelled"); const r = await transition(id, ["scheduled"], { status: "draft", sendAt: null }) ?? conf("Already sending."); pub("message.status", r); return fullMsg(r) },
+  async createDraft(p: D.Principal, input: D.DraftPayloadT) {
+    const r = input.replyToMessageId ? await replyCtx(p, input.replyToMessageId, Boolean(input.replyAll)) : null
+    const out = await createOutbound(p, r ? { ...input, to: input.to ?? r.to, cc: input.cc ?? r.cc, subject: input.subject ?? r.subject } : input, r?.ctx ?? {}, "draft")
+    return fullMsg(out.row, out.attRows)
+  },
+  async updateDraft(p: D.Principal, id: string, input: D.DraftPayloadT) {
+    const cur = await requireOut(p, id, ["draft"], "edited"), set: Partial<typeof messages.$inferInsert> = {}
+    if (input.to !== undefined || input.cc !== undefined || input.bcc !== undefined || input.replyTo !== undefined) Object.assign(set, parseRecipients({ to: input.to ?? cur.to.map(formatAddress), cc: input.cc ?? cur.cc.map(formatAddress), bcc: input.bcc ?? cur.bcc.map(formatAddress), replyTo: input.replyTo ?? cur.replyTo.map(formatAddress) }))
+    let move: { inboxId: string; newThreadId: string | null } | null = null
+    const otherCount = async (d: ReturnType<typeof db>) => (await d.select({ n: count() }).from(messages).where(and(eq(messages.threadId, cur.threadId), sql`${messages.id} <> ${cur.id}`)))[0]?.n ?? 0
+    if (input.from !== undefined) {
+      const inbox = await resolveSender(p, input.from)
+      if (inbox.id !== cur.inboxId) { move = { inboxId: inbox.id, newThreadId: (await otherCount(db())) === 0 ? null : newId("thr") }; if (move.newThreadId) set.threadId = move.newThreadId }
+      Object.assign(set, { inboxId: inbox.id, fromAddress: inbox.address, fromName: inbox.displayName })
+    }
+    if (input.subject !== undefined) set.subject = cleanSubj(input.subject)
+    if (input.text !== undefined || input.html !== undefined) { const html = input.html !== undefined ? input.html : cur.html, text = input.text !== undefined ? input.text : html ? htmlToText(html) : cur.text; Object.assign(set, { text, html, snippet: makeSnippet(text, html) }) }
+    const files = input.attachments !== undefined ? decodeFiles(input.attachments) : null
+    if (files || input.text !== undefined || input.html !== undefined) {
+      const kept = files ? files.reduce((n, f) => n + f.content.byteLength, 0) : ((await db().select({ n: sql<number>`coalesce(sum(${attachments.size}), 0)::int` }).from(attachments).where(eq(attachments.messageId, cur.id)))[0]?.n ?? 0)
+      if (files && files.length > 25) inv("At most 25 attachments.", "attachments")
+      await quotaService.checkMessageSize(cur.userId, kept + bLen(set.text !== undefined ? set.text : cur.text) + bLen(set.html !== undefined ? set.html : cur.html))
+    }
+    const prepared = files ? await prepareAtts(cur.userId, cur.id, files) : null
+    let row: MessageRow | null
+    try {
+      row = await withTransaction(async () => {
+        const tx = db(), nextSubj = set.subject ?? cur.subject
+        if (move?.newThreadId) await tx.insert(threads).values({ id: move.newThreadId, userId: cur.userId, inboxId: move.inboxId, subject: nextSubj })
+        const locked = await transition(id, ["draft"], Object.keys(set).length ? set : { status: "draft" })
+        if (!locked) { if (move?.newThreadId) await tx.delete(threads).where(eq(threads.id, move.newThreadId)); return null }
+        if (move && !move.newThreadId) await tx.update(threads).set({ inboxId: move.inboxId, subject: nextSubj }).where(eq(threads.id, cur.threadId))
+        else if (!move && set.subject !== undefined && (await otherCount(tx)) === 0) await tx.update(threads).set({ subject: nextSubj }).where(eq(threads.id, cur.threadId))
+        if (prepared) { await tx.delete(attachments).where(eq(attachments.messageId, cur.id)); if (prepared.rows.length) await tx.insert(attachments).values(prepared.rows) }
+        return locked
+      })
+    } catch (e) { await prepared?.cleanup().catch(() => {}); throw e }
+    if (!row) { await prepared?.cleanup().catch(() => {}); conf("Draft already sent or deleted.") }
+    if (move?.newThreadId) await refreshThread(cur.threadId)
+    pub("message.updated", row!); return fullMsg(row!)
+  },
+  async deleteDraft(p: D.Principal, id: string) { const r = await requireOut(p, id, ["draft", "scheduled", "rejected"], "deleted"); await db().delete(messages).where(and(eq(messages.id, r.id), inArray(messages.status, ["draft", "scheduled", "rejected"]))); await refreshThread(r.threadId); pub("message.deleted", r) },
+  async sendDraft(p: D.Principal, id: string, sendAtIn?: string) {
+    const draft = await requireOut(p, id, ["draft"], "sent"), res = await loadInboxAgent(draft.inboxId) ?? nf("inbox")
+    assertCanSend(res.inbox, res.agent)
+    const all = await assertSendable({ to: normA(draft.to), cc: [], bcc: normA([...draft.cc, ...draft.bcc]) }, { text: draft.text, html: draft.html, attachmentCount: draft.attachmentCount })
+    const sendAt = parseSendAt(sendAtIn), heldReason = await approvalReason(p, res.agent, res.inbox, all.map((a) => a.address), draft.attachmentCount > 0)
+    const status: OutboundStatus = heldReason ? "pending_approval" : sendAt ? "scheduled" : "sending"
+    const row = await transition(draft.id, ["draft"], { status, sendAt, heldReason, sendingAt: status === "sending" ? new Date() : null }) ?? conf("Draft already sent.")
+    if (status === "sending") return dispatch(row)
+    pub("message.status", row); if (heldReason) await hook(res.inbox, res.agent.webhookUrl, "message.held", row, { reason: heldReason }); return fullMsg(row)
+  },
+  async listApprovals(p: D.Principal) {
+    requireAccount(p, "review held messages")
+    const rows = await db().select().from(messages).where(and(eq(messages.userId, p.userId), eq(messages.status, "pending_approval"))).orderBy(asc(messages.createdAt)).limit(100)
+    const atts = await loadAtts(rows.map((r) => r.id))
+    return rows.map((r) => toMessage(r, atts.filter((a) => a.messageId === r.id)))
+  },
+  async approve(p: D.Principal, id: string) {
+    requireAccount(p, "approve messages"); const held = await requireOut(p, id, ["pending_approval"], "approved"), res = await loadInboxAgent(held.inboxId)
+    if (res) assertCanSend(res.inbox, res.agent)
+    const sched = held.sendAt !== null && held.sendAt.getTime() > Date.now() + 5_000
+    const row = await transition(held.id, ["pending_approval"], { status: sched ? "scheduled" : "sending", sendingAt: sched ? null : new Date(), decidedBy: p.email || p.userId, decidedAt: new Date() }) ?? conf("Already decided.")
+    if (res) await hook(res.inbox, res.agent.webhookUrl, "message.approved", row)
+    if (!sched) return dispatch(row)
+    pub("message.status", row); return fullMsg(row)
+  },
+  async reject(p: D.Principal, id: string, reason?: string) {
+    requireAccount(p, "reject messages"); await requireOut(p, id, ["pending_approval"], "rejected")
+    const row = await transition(id, ["pending_approval"], { status: "rejected", error: reason?.trim() ? `Rejected: ${reason.trim().slice(0, 500)}` : "Rejected by reviewer.", decidedBy: p.email || p.userId, decidedAt: new Date() }) ?? conf("Already decided.")
+    pub("message.status", row); const res = await loadInboxAgent(row.inboxId); if (res) await hook(res.inbox, res.agent.webhookUrl, "message.rejected", row, { reason: reason ?? null }); return fullMsg(row)
+  },
+  async processScheduled() {
+    const due = await withTransaction(async () => {
+      const tx = db(), ids = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.status, "scheduled"), lte(messages.sendAt, new Date()), sql`not exists (select 1 from ${inboxes} join ${agents} on ${agents.id} = ${inboxes.agentId} where ${inboxes.id} = ${messages.inboxId} and (${agents.sendingPausedAt} is not null or ${agents.status} = 'paused' or ${inboxes.status} = 'paused'))`)).orderBy(asc(messages.sendAt)).limit(20).for("update", { skipLocked: true })
+      return ids.length ? tx.update(messages).set({ status: "sending", sendingAt: new Date() }).where(inArray(messages.id, ids.map((r) => r.id))).returning() : []
+    })
+    for (let i = 0; i < due.length; i += 4) await Promise.all(due.slice(i, i + 4).map(async (r) => { try { await dispatch(r) } catch (e) { if (!(e instanceof Forbidden || e instanceof InvalidRequest || e instanceof NotFound || e instanceof Conflict)) await setMsg(r.id, { status: "failed", error: "Internal error." }).catch(() => {}) } }))
+    return due.length
+  },
+  async recoverInterrupted() {
+    const stuck = await db().update(messages).set({ status: "failed", error: sql`case when ${messages.rfcMessageId} is null then 'Interrupted before delivery; safe to send it again.' else 'Interrupted during delivery; may already have been delivered.' end` }).where(and(eq(messages.status, "sending"), sql`coalesce(${messages.sendingAt}, ${messages.createdAt}) < now() - interval '15 minutes'`)).returning({ id: messages.id, userId: messages.userId, inboxId: messages.inboxId, threadId: messages.threadId })
+    for (const r of stuck) pub("message.status", r); return stuck.length
+  },
+  async wait(p: D.Principal, opts: { inboxId?: string; since?: string; timeout?: number; from?: string; subject?: string }): Promise<D.WaitResultT> {
+    const deadline = Date.now() + Math.min(Math.max(opts.timeout ?? 30, 1), 60) * 1000
+    const dbNow = String((await db().execute<{ now: string }>(sql`select now()::text as now`))[0]?.now)
+    const parsed = opts.since ? new Date(opts.since) : new Date(dbNow), since = Number.isNaN(parsed.getTime()) ? new Date(dbNow) : parsed
+    const inbox = opts.inboxId ? await agentsService.requireInbox(p, opts.inboxId) : null
+    const check = async () => (await db().select().from(messages).where(and(scopeCond(p), eq(messages.direction, "inbound"), gt(messages.createdAt, since), inbox ? eq(messages.inboxId, inbox.id) : undefined, opts.from ? ilike(messages.fromAddress, `%${escLike(opts.from)}%`) : undefined, opts.subject ? ilike(messages.subject, `%${escLike(opts.subject)}%`) : undefined)).orderBy(asc(messages.createdAt)).limit(1))[0] ?? null
+    let wake: (() => void) | null = null
+    const unsub = events.subscribe((ev) => { if (ev.type === "message.received" && ev.userId === p.userId && (!inbox || ev.inboxId === inbox.id) && wake) { const fn = wake; wake = null; fn() } })
+    try {
+      while (Date.now() < deadline) { const hit = await check(); if (hit) return { message: await fullMsg(hit), timedOut: false }; await new Promise<void>((res) => { const t = setTimeout(() => { wake = null; res() }, Math.max(1, Math.min(2000, deadline - Date.now()))); wake = () => { clearTimeout(t); res() } }) }
+      const last = await check(); return last ? { message: await fullMsg(last), timedOut: false } : { message: null, timedOut: true }
+    } finally { unsub() }
+  },
+  async listThreads(p: D.Principal, f: { inboxId?: string; agentId?: string; limit?: number; cursor?: string }): Promise<D.ThreadPageT> {
+    const limit = Math.min(Math.max(f.limit ?? 25, 1), 100), scope = p.agentId ?? f.agentId, w = ["user_id = $1", "message_count > 0"], args: any[] = [p.userId]
+    if (f.inboxId) { args.push(f.inboxId); w.push(`inbox_id = $${args.length}`) }
+    if (scope) { args.push(scope); w.push(`inbox_id in (select id from inboxes where agent_id = $${args.length})`) }
+    const cur = f.cursor ? decCur(f.cursor) : null
+    if (cur) { args.push(cur.at, cur.id); w.push(`(last_message_at < $${args.length - 1}::timestamptz or (last_message_at = $${args.length - 1}::timestamptz and id < $${args.length}))`) }
+    args.push(limit + 1)
+    const rows = await sqlClient.unsafe(`select id, inbox_id, subject, snippet, participants, message_count, unread_count, last_message_at, created_at from threads where ${w.join(" and ")} order by last_message_at desc, id desc limit $${args.length}`, args, { prepare: !f.inboxId && !f.cursor })
+    const page = rows.slice(0, limit); return { threads: page.map(toThread), nextCursor: rows.length > limit ? encCur(page[page.length - 1]!) : null }
+  },
+  async getThread(p: D.Principal, threadId: string): Promise<D.ThreadWithMessagesT> {
+    const [row] = await sqlClient.unsafe(GET_THR_SQL, [threadId, p.userId, p.agentId], { prepare: true })
+    if (!row) nf("thread")
+    return { ...toThread(row), messages: (row.msgs ?? []).map((m: any) => toMessage(m)) }
+  },
+  async ingestRaw(raw: Buffer, recipients: ReadonlyArray<string>, verdicts: Verdicts = {}) {
+    const parsed = await parseMime(raw), matches = await lookupInboxesBatch(recipients), inboxIds: string[] = [], seen = new Set<string>()
+    for (const r of recipients) { const m = matches.get(r); if (!m || seen.has(m.inbox.id)) continue; seen.add(m.inbox.id); if (m.inbox.status === "active" && m.agentStatus === "active" && await deliverToInbox(m, parsed, { verdicts })) inboxIds.push(m.inbox.id) }
+    return { delivered: inboxIds.length, inboxIds }
+  },
+  async applyDeliveryEvent(providerId: string, event: "delivered" | "bounced" | "complained", detail: string | null) {
+    const [row] = await db().select().from(messages).where(eq(messages.providerMessageId, providerId)).limit(1); if (!row) return
+    const from: ReadonlyArray<OutboundStatus> = event === "delivered" ? ["sending", "sent"] : event === "bounced" ? ["sending", "sent", "delivered"] : ["sending", "sent", "delivered", "bounced"]
+    const updated = await transition(row.id, from, { status: event, error: event === "delivered" ? row.error : detail }), res = await loadInboxAgent(row.inboxId)
+    if (updated) { pub("message.status", row); if (res && event !== "delivered") await reputationService.evaluate(res.inbox.agentId) }
+    if (res) await hook(res.inbox, res.agent.webhookUrl, `message.${event}`, updated ?? row, { detail })
+  }
+}
+export const Mail = serviceTag("agmx/services/Mail", { ingestRaw: (raw: Buffer, recipients: ReadonlyArray<string>, verdicts?: Verdicts) => thunk(() => mailService.ingestRaw(raw, recipients, verdicts)), processScheduled: thunk(() => mailService.processScheduled()), recoverInterrupted: thunk(() => mailService.recoverInterrupted()), applyDeliveryEvent: (id: string, event: "delivered" | "bounced" | "complained", detail: string | null) => thunk(() => mailService.applyDeliveryEvent(id, event, detail)) })

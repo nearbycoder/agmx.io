@@ -28,10 +28,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Who am I
-         * @description Returns the authenticated account, plan limits and current usage. Agents should call this first.
-         */
+        /** Who am I */
         get: operations["account.me"];
         put?: never;
         post?: never;
@@ -48,10 +45,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Daily usage
-         * @description Sent and received counts per UTC day.
-         */
+        /** Daily usage */
         get: operations["account.usage"];
         put?: never;
         post?: never;
@@ -68,10 +62,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Export account data
-         * @description Downloads everything stored for the account as one JSON file: profile, agents, inboxes, rules, domains, API key metadata, threads, messages, attachment metadata and usage. Secrets, key hashes and attachment bytes are not included. Dashboard sessions and account keys only.
-         */
+        /** Export data */
         get: operations["account.exportData"];
         put?: never;
         post?: never;
@@ -91,10 +82,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /**
-         * Delete account
-         * @description Permanently deletes the account and all of its agents, inboxes, mail, attachments, keys and custom domains. Requires a signed-in dashboard session and `confirm` set to the account email. This cannot be undone.
-         */
+        /** Delete account */
         delete: operations["account.deleteAccount"];
         options?: never;
         head?: never;
@@ -111,10 +99,7 @@ export interface paths {
         /** List agents */
         get: operations["agents.list"];
         put?: never;
-        /**
-         * Create an agent
-         * @description Creates an agent, optionally with its first inbox (`username`) and an agent-scoped API key (`createApiKey`).
-         */
+        /** Create agent */
         post: operations["agents.create"];
         delete?: never;
         options?: never;
@@ -129,24 +114,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get an agent
-         * @description Includes the webhook signing secret.
-         */
+        /** Get agent */
         get: operations["agents.get"];
         put?: never;
         post?: never;
-        /**
-         * Delete an agent
-         * @description Deletes the agent with all of its inboxes, messages and keys.
-         */
+        /** Delete agent */
         delete: operations["agents.delete"];
         options?: never;
         head?: never;
-        /**
-         * Update an agent
-         * @description An agent key can't change its own send policy or resume itself once paused.
-         */
+        /** Update agent */
         patch: operations["agents.update"];
         trace?: never;
     };
@@ -176,10 +152,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Send a test webhook
-         * @description Delivers a `webhook.test` event to the agent's webhook URL right now.
-         */
+        /** Test webhook */
         post: operations["agents.testWebhook"];
         delete?: never;
         options?: never;
@@ -194,7 +167,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Recent webhook deliveries */
+        /** List webhook deliveries */
         get: operations["agents.webhookDeliveries"];
         put?: never;
         post?: never;
@@ -211,10 +184,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Sending reputation
-         * @description Bounces and spam complaints for mail this agent sent. AGMX pauses an agent's sending automatically when it reaches 5+ hard bounces at a 5%+ rate, or 2+ complaints at a 0.1%+ rate.
-         */
+        /** Agent reputation */
         get: operations["agents.reputation"];
         put?: never;
         post?: never;
@@ -233,10 +203,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Pause sending
-         * @description Stops all outgoing mail from the agent's inboxes. Receiving continues. Scheduled mail waits.
-         */
+        /** Pause sending */
         post: operations["agents.pauseSending"];
         delete?: never;
         options?: never;
@@ -253,10 +220,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Resume sending
-         * @description Humans and account keys only. Starts a fresh reputation window, so fix the cause of the bounces or complaints first.
-         */
+        /** Resume sending */
         post: operations["agents.resumeSending"];
         delete?: never;
         options?: never;
@@ -274,10 +238,7 @@ export interface paths {
         /** List inboxes */
         get: operations["inboxes.list"];
         put?: never;
-        /**
-         * Create an inbox
-         * @description Claims a new address such as `scout@bot.agmx.io` for an agent.
-         */
+        /** Create inbox */
         post: operations["inboxes.create"];
         delete?: never;
         options?: never;
@@ -292,21 +253,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get an inbox */
+        /** Get inbox */
         get: operations["inboxes.get"];
         put?: never;
         post?: never;
-        /**
-         * Delete an inbox
-         * @description Releases the address and deletes its messages.
-         */
+        /** Delete inbox */
         delete: operations["inboxes.delete"];
         options?: never;
         head?: never;
-        /**
-         * Update an inbox
-         * @description An agent key can pause its own inbox but can't reopen a paused or closed one.
-         */
+        /** Update inbox */
         patch: operations["inboxes.update"];
         trace?: never;
     };
@@ -317,16 +272,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List messages
-         * @description Newest first. Use `cursor` from the previous page to paginate. `q` searches subject, body and addresses.
-         */
+        /** List messages */
         get: operations["messages.list"];
         put?: never;
-        /**
-         * Send an email
-         * @description Sends from one of your inboxes. Each recipient counts toward your plan's send quota. Pass `sendAt` to schedule. Send an `Idempotency-Key` header (or `idempotencyKey`) so retries never send twice. If the agent's send policy requires approval, the message is returned with status `pending_approval` and sent once a human approves it.
-         */
+        /** Send message */
         post: operations["messages.send"];
         delete?: never;
         options?: never;
@@ -341,10 +290,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Wait for the next email
-         * @description Long-polls until a new inbound message arrives (max 60s, default 30s). Perfect for verification codes: call it right after triggering a sign-up, then read `message.extracted.codes`.
-         */
+        /** Wait for inbound message */
         get: operations["messages.wait"];
         put?: never;
         post?: never;
@@ -361,21 +307,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get a message
-         * @description Full message with text, HTML, headers, attachments and extracted codes/links.
-         */
+        /** Get message */
         get: operations["messages.get"];
         put?: never;
         post?: never;
-        /** Delete a message */
+        /** Delete message */
         delete: operations["messages.delete"];
         options?: never;
         head?: never;
-        /**
-         * Update flags
-         * @description Mark read/unread, star, archive or relabel.
-         */
+        /** Update message */
         patch: operations["messages.update"];
         trace?: never;
     };
@@ -388,10 +328,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Cancel a scheduled send
-         * @description Moves a `scheduled` message back to drafts.
-         */
+        /** Cancel scheduled message */
         post: operations["messages.cancel"];
         delete?: never;
         options?: never;
@@ -408,10 +345,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Reply to a message
-         * @description Threads correctly via In-Reply-To/References. Set `replyAll` to include all original recipients.
-         */
+        /** Reply to message */
         post: operations["messages.reply"];
         delete?: never;
         options?: never;
@@ -428,7 +362,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Forward a message */
+        /** Forward message */
         post: operations["messages.forward"];
         delete?: never;
         options?: never;
@@ -443,7 +377,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Download an attachment */
+        /** Download attachment */
         get: operations["messages.attachment"];
         put?: never;
         post?: never;
@@ -477,7 +411,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get a thread with all messages */
+        /** Get thread */
         get: operations["threads.get"];
         put?: never;
         post?: never;
@@ -497,10 +431,7 @@ export interface paths {
         /** List drafts */
         get: operations["drafts.list"];
         put?: never;
-        /**
-         * Create a draft
-         * @description Everything is optional. Pass `replyToMessageId` to start a threaded reply.
-         */
+        /** Create draft */
         post: operations["drafts.create"];
         delete?: never;
         options?: never;
@@ -518,14 +449,11 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Delete a draft */
+        /** Delete draft */
         delete: operations["drafts.delete"];
         options?: never;
         head?: never;
-        /**
-         * Update a draft
-         * @description Fields you pass replace the draft's values. Passing `attachments` replaces all attachments.
-         */
+        /** Update draft */
         patch: operations["drafts.update"];
         trace?: never;
     };
@@ -538,10 +466,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Send a draft
-         * @description Sends now, or at `sendAt`. Subject to the agent's send policy.
-         */
+        /** Send draft */
         post: operations["drafts.send"];
         delete?: never;
         options?: never;
@@ -556,10 +481,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Messages waiting for approval
-         * @description Outbound mail held by an agent's send policy. Humans and account keys only.
-         */
+        /** List held messages */
         get: operations["approvals.list"];
         put?: never;
         post?: never;
@@ -578,7 +500,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Approve and send */
+        /** Approve held message */
         post: operations["approvals.approve"];
         delete?: never;
         options?: never;
@@ -595,10 +517,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Reject
-         * @description The message is never sent. The agent is notified by webhook.
-         */
+        /** Reject held message */
         post: operations["approvals.reject"];
         delete?: never;
         options?: never;
@@ -613,10 +532,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List an inbox's sender rules */
+        /** List inbox rules */
         get: operations["rules.list"];
         put?: never;
-        /** Add a sender rule */
+        /** Create inbox rule */
         post: operations["rules.create"];
         delete?: never;
         options?: never;
@@ -634,11 +553,11 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Delete a sender rule */
+        /** Delete inbox rule */
         delete: operations["rules.delete"];
         options?: never;
         head?: never;
-        /** Update a sender rule */
+        /** Update inbox rule */
         patch: operations["rules.update"];
         trace?: never;
     };
@@ -649,13 +568,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List custom domains */
+        /** List domains */
         get: operations["domains.list"];
         put?: never;
-        /**
-         * Add a custom domain
-         * @description Registers the domain with SES and returns the DNS records to publish.
-         */
+        /** Add domain */
         post: operations["domains.create"];
         delete?: never;
         options?: never;
@@ -670,11 +586,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get a domain */
+        /** Get domain */
         get: operations["domains.get"];
         put?: never;
         post?: never;
-        /** Remove a domain */
+        /** Remove domain */
         delete: operations["domains.delete"];
         options?: never;
         head?: never;
@@ -690,10 +606,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Re-check DNS
-         * @description Refreshes DKIM and MX verification status.
-         */
+        /** Verify domain DNS */
         post: operations["domains.verify"];
         delete?: never;
         options?: never;
@@ -711,10 +624,7 @@ export interface paths {
         /** List API keys */
         get: operations["apiKeys.list"];
         put?: never;
-        /**
-         * Create an API key
-         * @description The secret is returned once. Pass `agentId` to scope the key to a single agent.
-         */
+        /** Create API key */
         post: operations["apiKeys.create"];
         delete?: never;
         options?: never;
@@ -732,7 +642,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Revoke an API key */
+        /** Revoke API key */
         delete: operations["apiKeys.revoke"];
         options?: never;
         head?: never;
@@ -748,10 +658,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Agent self sign-up
-         * @description No credentials needed. Returns an approval URL for your human and a poll token. Poll `GET /signup/{signupId}` until `status` is `approved` to receive your API key.
-         */
+        /** Start agent self sign-up */
         post: operations["signup.start"];
         delete?: never;
         options?: never;
@@ -766,10 +673,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Poll sign-up status
-         * @description Pass the `pollToken` as `?token=`. The API key is returned exactly once.
-         */
+        /** Poll sign-up status */
         get: operations["signup.poll"];
         put?: never;
         post?: never;
@@ -786,7 +690,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Pending agent sign-ups */
+        /** List pending sign-ups */
         get: operations["signupApprovals.list"];
         put?: never;
         post?: never;
@@ -803,7 +707,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Look up a sign-up request by code */
+        /** Lookup sign-up request */
         get: operations["signupApprovals.get"];
         put?: never;
         post?: never;
@@ -822,7 +726,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Approve an agent */
+        /** Approve sign-up */
         post: operations["signupApprovals.approve"];
         delete?: never;
         options?: never;
@@ -839,7 +743,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Deny an agent */
+        /** Deny sign-up */
         post: operations["signupApprovals.deny"];
         delete?: never;
         options?: never;
@@ -854,6 +758,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** List users */
         get: operations["admin.users"];
         put?: never;
         post?: never;
@@ -876,6 +781,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        /** Update user */
         patch: operations["admin.updateUser"];
         trace?: never;
     };
@@ -886,6 +792,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** System status */
         get: operations["admin.system"];
         put?: never;
         post?: never;
@@ -899,46 +806,523 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        UnauthorizedEncoded: {
-            /** @enum {string} */
-            _tag: "Unauthorized";
-            message: string;
+        Ok: {
+            ok: boolean;
         };
-        ForbiddenEncoded: {
-            /** @enum {string} */
-            _tag: "Forbidden";
-            message: string;
+        Address: {
+            name?: string | null;
+            address: string;
         };
-        NotFoundEncoded: {
-            /** @enum {string} */
-            _tag: "NotFound";
-            message: string;
-            resource: string;
+        PlanLimits: {
+            id: string;
+            name: string;
+            priceMonthly: number | null;
+            maxAgents: number | null;
+            inboxesPerAgent: number | null;
+            monthlySends: number | null;
+            dailySends: number | null;
+            monthlyReceives: number | null;
+            maxInboundMb: number;
+            customDomains: number | null;
+            retentionDays: number | null;
+            maxMessageMb: number;
         };
-        InvalidRequestEncoded: {
-            /** @enum {string} */
-            _tag: "InvalidRequest";
-            message: string;
-            field?: string | null;
+        Me: {
+            user: {
+                id: string;
+                email: string;
+                name: string;
+                role: string;
+                image: string | null;
+                createdAt: string;
+            };
+            auth: {
+                /** @enum {string} */
+                kind: "session" | "account_key" | "agent_key";
+                agentId: string | null;
+            };
+            plan: components["schemas"]["PlanLimits"];
+            usage: {
+                agents: number;
+                inboxes: number;
+                domains: number;
+                sentToday: number;
+                sentThisMonth: number;
+                receivedThisMonth: number;
+                droppedThisMonth: number;
+                messagesStored: number;
+            };
+            mailDomain: string;
+            operatorDomain: string | null;
+            sendingEnabled: boolean;
+            devTools: boolean;
         };
-        QuotaExceededEncoded: {
-            /** @enum {string} */
-            _tag: "QuotaExceeded";
-            message: string;
-            /** @enum {string} */
-            limit: "agents" | "inboxes_per_agent" | "monthly_sends" | "daily_sends" | "custom_domains" | "message_size";
-            max: number;
-            used: number;
+        UsageSeries: {
+            days: {
+                day: string;
+                sent: number;
+                received: number;
+            }[];
         };
-        ConflictEncoded: {
-            /** @enum {string} */
-            _tag: "Conflict";
-            message: string;
+        AccountExport: {
+            /** @constant */
+            format: "agmx-export";
+            /** @constant */
+            version: 1;
+            exportedAt: string;
+            profile: unknown;
+            agents: unknown[];
+            inboxes: unknown[];
+            rules: unknown[];
+            domains: unknown[];
+            apiKeys: unknown[];
+            threads: unknown[];
+            messages: unknown[];
+            attachments: unknown[];
+            usage: unknown[];
         };
-        DeliveryFailedEncoded: {
+        Inbox: {
+            id: string;
+            agentId: string;
+            address: string;
+            localPart: string;
+            domain: string;
+            displayName: string | null;
+            status: string;
+            unreadCount: number;
+            messageCount: number;
+            temporary: boolean;
+            expiresAt: string | null;
+            maxMessages: number | null;
+            lastMessageAt: string | null;
+            createdAt: string;
+        };
+        Agent: {
+            id: string;
+            name: string;
+            description: string | null;
+            color: string;
+            status: string;
+            webhookUrl: string | null;
             /** @enum {string} */
-            _tag: "DeliveryFailed";
-            message: string;
+            sendPolicy: "auto" | "first_contact" | "all";
+            approveAttachments: boolean;
+            sendingPaused: {
+                at: string;
+                reason: string | null;
+            } | null;
+            inboxes: components["schemas"]["Inbox"][];
+            createdAt: string;
+            updatedAt: string;
+        };
+        AgentWithSecret: components["schemas"]["Agent"] & {
+            webhookSecret: string;
+        };
+        AgentReputation: {
+            since: string;
+            sent: number;
+            bounced: number;
+            complained: number;
+            bounceRate: number;
+            complaintRate: number;
+            sendingPaused: {
+                at: string;
+                reason: string | null;
+            } | null;
+            thresholds: {
+                windowDays: number;
+                minBounces: number;
+                bounceRate: number;
+                minComplaints: number;
+                complaintRate: number;
+            };
+        };
+        CreateAgentResult: {
+            agent: components["schemas"]["Agent"];
+            apiKey: string | null;
+        };
+        ExtractedEvent: {
+            title: string;
+            start: string | null;
+            end: string | null;
+            allDay: boolean;
+            location: string | null;
+            organizer: string | null;
+            url: string | null;
+            method: string | null;
+            uid: string | null;
+        };
+        ExtractedReceipt: {
+            merchant: string | null;
+            total: number | null;
+            currency: string | null;
+            orderNumber: string | null;
+        };
+        ExtractedTracking: {
+            /** @enum {string} */
+            carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
+            number: string;
+            url: string | null;
+        };
+        Extracted: {
+            codes: string[];
+            links: {
+                url: string;
+                text?: string | null;
+                /** @enum {string} */
+                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
+            }[];
+            events: components["schemas"]["ExtractedEvent"][];
+            receipt: components["schemas"]["ExtractedReceipt"] | null;
+            tracking: components["schemas"]["ExtractedTracking"][];
+        };
+        SecurityReport: {
+            /** @enum {string} */
+            risk: "low" | "medium" | "high";
+            score: number;
+            reasons: string[];
+            hiddenContent: boolean;
+            /** @enum {string} */
+            sender?: "verified" | "failed" | "unknown";
+        };
+        AttachmentMeta: {
+            id: string;
+            filename: string;
+            contentType: string;
+            size: number;
+            inline: boolean;
+            contentId: string | null;
+            downloadUrl: string;
+            extractedText: string | null;
+        };
+        MessageSummary: {
+            id: string;
+            inboxId: string;
+            threadId: string;
+            /** @enum {string} */
+            direction: "inbound" | "outbound";
+            status: string;
+            from: components["schemas"]["Address"];
+            to: components["schemas"]["Address"][];
+            cc: components["schemas"]["Address"][];
+            subject: string;
+            snippet: string;
+            extracted: components["schemas"]["Extracted"];
+            security: components["schemas"]["SecurityReport"] | null;
+            sendAt: string | null;
+            heldReason: string | null;
+            labels: string[];
+            isRead: boolean;
+            isStarred: boolean;
+            isArchived: boolean;
+            isSpam: boolean;
+            attachmentCount: number;
+            createdAt: string;
+        };
+        Message: components["schemas"]["MessageSummary"] & {
+            bcc: components["schemas"]["Address"][];
+            replyTo: components["schemas"]["Address"][];
+            text: string | null;
+            html: string | null;
+            safeText: string | null;
+            headers: {
+                [key: string]: string;
+            };
+            rfcMessageId: string | null;
+            inReplyTo: string | null;
+            verdicts: {
+                spam?: string | null;
+                virus?: string | null;
+                spf?: string | null;
+                dkim?: string | null;
+                dmarc?: string | null;
+            };
+            error: string | null;
+            sizeBytes: number;
+            attachments: components["schemas"]["AttachmentMeta"][];
+        };
+        MessagePage: {
+            messages: components["schemas"]["MessageSummary"][];
+            nextCursor: string | null;
+        };
+        WaitResult: {
+            message: components["schemas"]["Message"] | null;
+            timedOut: boolean;
+        };
+        Thread: {
+            id: string;
+            inboxId: string;
+            subject: string;
+            snippet: string;
+            participants: components["schemas"]["Address"][];
+            messageCount: number;
+            unreadCount: number;
+            lastMessageAt: string;
+            createdAt: string;
+        };
+        ThreadWithMessages: components["schemas"]["Thread"] & {
+            messages: components["schemas"]["Message"][];
+        };
+        ThreadPage: {
+            threads: components["schemas"]["Thread"][];
+            nextCursor: string | null;
+        };
+        InboxRule: {
+            id: string;
+            inboxId: string;
+            position: number;
+            /** @enum {string} */
+            field: "sender" | "domain" | "subject";
+            value: string;
+            /** @enum {string} */
+            action: "allow" | "block" | "label" | "forward" | "webhook";
+            target: string | null;
+            enabled: boolean;
+            createdAt: string;
+        };
+        DnsRecord: {
+            /** @enum {string} */
+            type: "MX" | "TXT" | "CNAME";
+            name: string;
+            value: string;
+            priority?: number;
+            purpose: string;
+            /** @enum {string} */
+            status: "verified" | "pending" | "unknown";
+        };
+        Domain: {
+            id: string;
+            name: string;
+            status: string;
+            dkimStatus: string;
+            mxVerified: boolean;
+            records: components["schemas"]["DnsRecord"][];
+            lastCheckedAt: string | null;
+            createdAt: string;
+        };
+        ApiKey: {
+            id: string;
+            name: string;
+            prefix: string;
+            agentId: string | null;
+            agentName: string | null;
+            /** @enum {string} */
+            scope: "account" | "agent";
+            lastUsedAt: string | null;
+            createdAt: string;
+        };
+        CreatedApiKey: {
+            apiKey: components["schemas"]["ApiKey"];
+            key: string;
+        };
+        WebhookDelivery: {
+            id: string;
+            event: string;
+            url: string;
+            status: string;
+            attempts: number;
+            responseStatus: number | null;
+            lastError: string | null;
+            createdAt: string;
+            deliveredAt: string | null;
+        };
+        StartSignupResult: {
+            signupId: string;
+            userCode: string;
+            pollToken: string;
+            approvalUrl: string;
+            pollUrl: string;
+            pollIntervalSeconds: number;
+            expiresAt: string;
+            instructions: string;
+        };
+        SignupStatus: {
+            /** @enum {string} */
+            status: "pending" | "approved" | "denied" | "expired" | "completed";
+            apiKey: string | null;
+            agent: components["schemas"]["Agent"] | null;
+            inbox: components["schemas"]["Inbox"] | null;
+            mcpUrl: string;
+            apiBaseUrl: string;
+        };
+        PendingSignup: {
+            id: string;
+            userCode: string;
+            agentName: string;
+            description: string | null;
+            requestedUsername: string | null;
+            ownerEmail: string | null;
+            status: string;
+            clientIp: string | null;
+            userAgent: string | null;
+            expiresAt: string;
+            createdAt: string;
+        };
+        AdminUser: {
+            id: string;
+            email: string;
+            name: string;
+            role: string;
+            plan: string;
+            agents: number;
+            inboxes: number;
+            sentThisMonth: number;
+            createdAt: string;
+        };
+        SystemStatus: {
+            mailTransport: string;
+            mailDomain: string;
+            awsRegion: string;
+            sesConfigured: boolean;
+            inboundWebhookUrl: string;
+            inboundTopics: number;
+            production: boolean;
+            allowedEmails: string[];
+            sesAccount: {
+                productionAccess: boolean;
+                sendingEnabled: boolean;
+                max24HourSend: number;
+                sentLast24Hours: number;
+                maxSendRate: number;
+                reviewStatus: ("PENDING" | "GRANTED" | "DENIED" | "FAILED") | null;
+                reviewCaseId: string | null;
+            } | null;
+            sesError: string | null;
+        };
+        OutgoingAttachment: {
+            filename: string;
+            contentType?: string;
+            content: string;
+        };
+        CreateAgentPayload: {
+            name: string;
+            description?: string | null;
+            /** @enum {string} */
+            color?: "lime" | "sky" | "violet" | "amber" | "rose" | "teal" | "slate";
+            username?: string;
+            domain?: string;
+            webhookUrl?: string | null;
+            /** @enum {string} */
+            sendPolicy?: "auto" | "first_contact" | "all";
+            approveAttachments?: boolean;
+            createApiKey?: boolean;
+        };
+        UpdateAgentPayload: {
+            name?: string;
+            description?: string | null;
+            /** @enum {string} */
+            color?: "lime" | "sky" | "violet" | "amber" | "rose" | "teal" | "slate";
+            /** @enum {string} */
+            status?: "active" | "paused";
+            webhookUrl?: string | null;
+            /** @enum {string} */
+            sendPolicy?: "auto" | "first_contact" | "all";
+            approveAttachments?: boolean;
+        };
+        CreateInboxPayload: {
+            agentId?: string;
+            username?: string;
+            domain?: string;
+            displayName?: string | null;
+            expiresIn?: number;
+            maxMessages?: number;
+            acceptFrom?: string[];
+        };
+        UpdateInboxPayload: {
+            displayName?: string | null;
+            /** @enum {string} */
+            status?: "active" | "paused";
+        };
+        SendPayload: {
+            from?: string;
+            to: string | string[];
+            cc?: string | string[];
+            bcc?: string | string[];
+            replyTo?: string | string[];
+            subject: string;
+            text?: string;
+            html?: string;
+            attachments?: components["schemas"]["OutgoingAttachment"][];
+            headers?: {
+                [key: string]: string;
+            };
+            labels?: string[];
+            sendAt?: string;
+            idempotencyKey?: string;
+        };
+        ReplyPayload: {
+            text?: string;
+            html?: string;
+            replyAll?: boolean;
+            attachments?: components["schemas"]["OutgoingAttachment"][];
+            sendAt?: string;
+            idempotencyKey?: string;
+        };
+        ForwardPayload: {
+            to: string | string[];
+            text?: string;
+            sendAt?: string;
+            idempotencyKey?: string;
+        };
+        DraftPayload: {
+            from?: string;
+            to?: string | string[];
+            cc?: string | string[];
+            bcc?: string | string[];
+            replyTo?: string | string[];
+            subject?: string;
+            text?: string;
+            html?: string;
+            attachments?: components["schemas"]["OutgoingAttachment"][];
+            replyToMessageId?: string;
+            replyAll?: boolean;
+        };
+        UpdateMessagePayload: {
+            isRead?: boolean;
+            isStarred?: boolean;
+            isArchived?: boolean;
+            isSpam?: boolean;
+            labels?: string[];
+        };
+        CreateRulePayload: {
+            /** @enum {string} */
+            field: "sender" | "domain" | "subject";
+            value: string;
+            /** @enum {string} */
+            action: "allow" | "block" | "label" | "forward" | "webhook";
+            target?: string | null;
+            position?: number;
+            enabled?: boolean;
+        };
+        UpdateRulePayload: {
+            /** @enum {string} */
+            field?: "sender" | "domain" | "subject";
+            value?: string;
+            /** @enum {string} */
+            action?: "allow" | "block" | "label" | "forward" | "webhook";
+            target?: string | null;
+            position?: number;
+            enabled?: boolean;
+        };
+        CreateApiKeyPayload: {
+            name: string;
+            agentId?: string | null;
+        };
+        StartSignupPayload: {
+            name: string;
+            description?: string;
+            username?: string;
+            ownerEmail?: string;
+        };
+        ApproveSignupPayload: {
+            username?: string;
+            domain?: string;
+        };
+        UpdateAdminUserPayload: {
+            /** @enum {string} */
+            plan?: "free" | "pro" | "scale" | "unlimited";
+            /** @enum {string} */
+            role?: "user" | "admin";
         };
     };
     responses: never;
@@ -987,62 +1371,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        user: {
-                            id: string;
-                            email: string;
-                            name: string;
-                            role: string;
-                            image: string | null;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                        };
-                        auth: {
-                            /** @enum {string} */
-                            kind: "session" | "account_key" | "agent_key";
-                            agentId: string | null;
-                        };
-                        plan: {
-                            id: string;
-                            name: string;
-                            priceMonthly: number | null;
-                            maxAgents: number | null;
-                            inboxesPerAgent: number | null;
-                            monthlySends: number | null;
-                            dailySends: number | null;
-                            monthlyReceives: number | null;
-                            maxInboundMb: number;
-                            customDomains: number | null;
-                            retentionDays: number | null;
-                            maxMessageMb: number;
-                        };
-                        usage: {
-                            agents: number;
-                            inboxes: number;
-                            domains: number;
-                            sentToday: number;
-                            sentThisMonth: number;
-                            receivedThisMonth: number;
-                            droppedThisMonth: number;
-                            messagesStored: number;
-                        };
-                        mailDomain: string;
-                        operatorDomain: string | null;
-                        sendingEnabled: boolean;
-                        devTools: boolean;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
+                    "application/json": components["schemas"]["Me"];
                 };
             };
         };
@@ -1064,22 +1393,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        days: {
-                            day: string;
-                            sent: number;
-                            received: number;
-                        }[];
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
+                    "application/json": components["schemas"]["UsageSeries"];
                 };
             };
         };
@@ -1099,25 +1413,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
+                    "application/json": components["schemas"]["AccountExport"];
                 };
             };
         };
@@ -1143,36 +1439,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        ok: boolean;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
+                    "application/json": components["schemas"]["Ok"];
                 };
             };
         };
@@ -1192,67 +1459,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        name: string;
-                        description: string | null;
-                        color: string;
-                        status: string;
-                        webhookUrl: string | null;
-                        /**
-                         * @description How mail sent with this agent's key is released: `auto` sends immediately, `first_contact` holds mail to recipients the inbox has never exchanged mail with, `all` holds everything for human approval.
-                         * @enum {string}
-                         */
-                        sendPolicy: "auto" | "first_contact" | "all";
-                        approveAttachments: boolean;
-                        sendingPaused: {
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            at: string;
-                            reason: string | null;
-                        } | null;
-                        inboxes: {
-                            id: string;
-                            agentId: string;
-                            address: string;
-                            localPart: string;
-                            domain: string;
-                            displayName: string | null;
-                            status: string;
-                            unreadCount: number;
-                            messageCount: number;
-                            temporary: boolean;
-                            expiresAt: string | null;
-                            maxMessages: number | null;
-                            lastMessageAt: string | null;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                        }[];
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        updatedAt: string;
-                    }[];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
+                    "application/json": components["schemas"]["Agent"][];
                 };
             };
         };
@@ -1266,17 +1473,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    name: string;
-                    description?: string | null;
-                    color?: ("lime" | "sky" | "violet" | "amber" | "rose" | "teal" | "slate") | null;
-                    webhookUrl?: string | null;
-                    sendPolicy?: ("auto" | "first_contact" | "all") | null;
-                    approveAttachments?: boolean | null;
-                    username?: string | null;
-                    domain?: string | null;
-                    createApiKey?: boolean | null;
-                };
+                "application/json": components["schemas"]["CreateAgentPayload"];
             };
         };
         responses: {
@@ -1286,106 +1483,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        agent: {
-                            id: string;
-                            name: string;
-                            description: string | null;
-                            color: string;
-                            status: string;
-                            webhookUrl: string | null;
-                            /**
-                             * @description How mail sent with this agent's key is released: `auto` sends immediately, `first_contact` holds mail to recipients the inbox has never exchanged mail with, `all` holds everything for human approval.
-                             * @enum {string}
-                             */
-                            sendPolicy: "auto" | "first_contact" | "all";
-                            approveAttachments: boolean;
-                            sendingPaused: {
-                                /**
-                                 * Format: date-time
-                                 * @description ISO-8601 timestamp
-                                 */
-                                at: string;
-                                reason: string | null;
-                            } | null;
-                            inboxes: {
-                                id: string;
-                                agentId: string;
-                                address: string;
-                                localPart: string;
-                                domain: string;
-                                displayName: string | null;
-                                status: string;
-                                unreadCount: number;
-                                messageCount: number;
-                                temporary: boolean;
-                                expiresAt: string | null;
-                                maxMessages: number | null;
-                                lastMessageAt: string | null;
-                                /**
-                                 * Format: date-time
-                                 * @description ISO-8601 timestamp
-                                 */
-                                createdAt: string;
-                            }[];
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            updatedAt: string;
-                        };
-                        apiKey: string | null;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description QuotaExceeded */
-            402: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuotaExceededEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
+                    "application/json": components["schemas"]["CreateAgentResult"];
                 };
             };
         };
@@ -1407,77 +1505,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        name: string;
-                        description: string | null;
-                        color: string;
-                        status: string;
-                        webhookUrl: string | null;
-                        /**
-                         * @description How mail sent with this agent's key is released: `auto` sends immediately, `first_contact` holds mail to recipients the inbox has never exchanged mail with, `all` holds everything for human approval.
-                         * @enum {string}
-                         */
-                        sendPolicy: "auto" | "first_contact" | "all";
-                        approveAttachments: boolean;
-                        sendingPaused: {
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            at: string;
-                            reason: string | null;
-                        } | null;
-                        inboxes: {
-                            id: string;
-                            agentId: string;
-                            address: string;
-                            localPart: string;
-                            domain: string;
-                            displayName: string | null;
-                            status: string;
-                            unreadCount: number;
-                            messageCount: number;
-                            temporary: boolean;
-                            expiresAt: string | null;
-                            maxMessages: number | null;
-                            lastMessageAt: string | null;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                        }[];
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        updatedAt: string;
-                        webhookSecret: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["AgentWithSecret"];
                 };
             };
         };
@@ -1499,36 +1527,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        ok: boolean;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["Ok"];
                 };
             };
         };
@@ -1544,15 +1543,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    name?: string | null;
-                    description?: string | null;
-                    color?: ("lime" | "sky" | "violet" | "amber" | "rose" | "teal" | "slate") | null;
-                    status?: ("active" | "paused") | null;
-                    webhookUrl?: string | null;
-                    sendPolicy?: ("auto" | "first_contact" | "all") | null;
-                    approveAttachments?: boolean | null;
-                };
+                "application/json": components["schemas"]["UpdateAgentPayload"];
             };
         };
         responses: {
@@ -1562,94 +1553,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        name: string;
-                        description: string | null;
-                        color: string;
-                        status: string;
-                        webhookUrl: string | null;
-                        /**
-                         * @description How mail sent with this agent's key is released: `auto` sends immediately, `first_contact` holds mail to recipients the inbox has never exchanged mail with, `all` holds everything for human approval.
-                         * @enum {string}
-                         */
-                        sendPolicy: "auto" | "first_contact" | "all";
-                        approveAttachments: boolean;
-                        sendingPaused: {
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            at: string;
-                            reason: string | null;
-                        } | null;
-                        inboxes: {
-                            id: string;
-                            agentId: string;
-                            address: string;
-                            localPart: string;
-                            domain: string;
-                            displayName: string | null;
-                            status: string;
-                            unreadCount: number;
-                            messageCount: number;
-                            temporary: boolean;
-                            expiresAt: string | null;
-                            maxMessages: number | null;
-                            lastMessageAt: string | null;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                        }[];
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        updatedAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
+                    "application/json": components["schemas"]["Agent"];
                 };
             };
         };
@@ -1671,77 +1575,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        name: string;
-                        description: string | null;
-                        color: string;
-                        status: string;
-                        webhookUrl: string | null;
-                        /**
-                         * @description How mail sent with this agent's key is released: `auto` sends immediately, `first_contact` holds mail to recipients the inbox has never exchanged mail with, `all` holds everything for human approval.
-                         * @enum {string}
-                         */
-                        sendPolicy: "auto" | "first_contact" | "all";
-                        approveAttachments: boolean;
-                        sendingPaused: {
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            at: string;
-                            reason: string | null;
-                        } | null;
-                        inboxes: {
-                            id: string;
-                            agentId: string;
-                            address: string;
-                            localPart: string;
-                            domain: string;
-                            displayName: string | null;
-                            status: string;
-                            unreadCount: number;
-                            messageCount: number;
-                            temporary: boolean;
-                            expiresAt: string | null;
-                            maxMessages: number | null;
-                            lastMessageAt: string | null;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                        }[];
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        updatedAt: string;
-                        webhookSecret: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["AgentWithSecret"];
                 };
             };
         };
@@ -1763,48 +1597,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        event: string;
-                        url: string;
-                        status: string;
-                        attempts: number;
-                        responseStatus: number | null;
-                        lastError: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        deliveredAt: string | null;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
+                    "application/json": components["schemas"]["WebhookDelivery"];
                 };
             };
         };
@@ -1826,39 +1619,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        event: string;
-                        url: string;
-                        status: string;
-                        attempts: number;
-                        responseStatus: number | null;
-                        lastError: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        deliveredAt: string | null;
-                    }[];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["WebhookDelivery"][];
                 };
             };
         };
@@ -1874,57 +1635,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Sending reputation for one agent: mail sent through SES and how much of it bounced or drew spam complaints. */
+            /** @description Success */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        since: string;
-                        sent: number;
-                        bounced: number;
-                        complained: number;
-                        bounceRate: number;
-                        complaintRate: number;
-                        sendingPaused: {
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            at: string;
-                            reason: string | null;
-                        } | null;
-                        thresholds: {
-                            windowDays: number;
-                            minBounces: number;
-                            bounceRate: number;
-                            minComplaints: number;
-                            complaintRate: number;
-                        };
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["AgentReputation"];
                 };
             };
         };
@@ -1946,57 +1663,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Sending reputation for one agent: mail sent through SES and how much of it bounced or drew spam complaints. */
+            /** @description Success */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        since: string;
-                        sent: number;
-                        bounced: number;
-                        complained: number;
-                        bounceRate: number;
-                        complaintRate: number;
-                        sendingPaused: {
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            at: string;
-                            reason: string | null;
-                        } | null;
-                        thresholds: {
-                            windowDays: number;
-                            minBounces: number;
-                            bounceRate: number;
-                            minComplaints: number;
-                            complaintRate: number;
-                        };
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["AgentReputation"];
                 };
             };
         };
@@ -2012,66 +1685,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Sending reputation for one agent: mail sent through SES and how much of it bounced or drew spam complaints. */
+            /** @description Success */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        since: string;
-                        sent: number;
-                        bounced: number;
-                        complained: number;
-                        bounceRate: number;
-                        complaintRate: number;
-                        sendingPaused: {
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            at: string;
-                            reason: string | null;
-                        } | null;
-                        thresholds: {
-                            windowDays: number;
-                            minBounces: number;
-                            bounceRate: number;
-                            minComplaints: number;
-                            complaintRate: number;
-                        };
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["AgentReputation"];
                 };
             };
         };
@@ -2093,35 +1713,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        agentId: string;
-                        address: string;
-                        localPart: string;
-                        domain: string;
-                        displayName: string | null;
-                        status: string;
-                        unreadCount: number;
-                        messageCount: number;
-                        temporary: boolean;
-                        expiresAt: string | null;
-                        maxMessages: number | null;
-                        lastMessageAt: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    }[];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
+                    "application/json": components["schemas"]["Inbox"][];
                 };
             };
         };
@@ -2135,15 +1727,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    agentId?: string | null;
-                    username?: string | null;
-                    domain?: string | null;
-                    displayName?: string | null;
-                    expiresIn?: number | null;
-                    maxMessages?: number | null;
-                    acceptFrom?: string[] | null;
-                };
+                "application/json": components["schemas"]["CreateInboxPayload"];
             };
         };
         responses: {
@@ -2153,80 +1737,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        agentId: string;
-                        address: string;
-                        localPart: string;
-                        domain: string;
-                        displayName: string | null;
-                        status: string;
-                        unreadCount: number;
-                        messageCount: number;
-                        temporary: boolean;
-                        expiresAt: string | null;
-                        maxMessages: number | null;
-                        lastMessageAt: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description QuotaExceeded */
-            402: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuotaExceededEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
+                    "application/json": components["schemas"]["Inbox"];
                 };
             };
         };
@@ -2248,44 +1759,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        agentId: string;
-                        address: string;
-                        localPart: string;
-                        domain: string;
-                        displayName: string | null;
-                        status: string;
-                        unreadCount: number;
-                        messageCount: number;
-                        temporary: boolean;
-                        expiresAt: string | null;
-                        maxMessages: number | null;
-                        lastMessageAt: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["Inbox"];
                 };
             };
         };
@@ -2307,27 +1781,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        ok: boolean;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["Ok"];
                 };
             };
         };
@@ -2343,10 +1797,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    displayName?: string | null;
-                    status?: ("active" | "paused") | null;
-                };
+                "application/json": components["schemas"]["UpdateInboxPayload"];
             };
         };
         responses: {
@@ -2356,53 +1807,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        agentId: string;
-                        address: string;
-                        localPart: string;
-                        domain: string;
-                        displayName: string | null;
-                        status: string;
-                        unreadCount: number;
-                        messageCount: number;
-                        temporary: boolean;
-                        expiresAt: string | null;
-                        maxMessages: number | null;
-                        lastMessageAt: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["Inbox"];
                 };
             };
         };
@@ -2433,95 +1838,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        messages: {
-                            id: string;
-                            inboxId: string;
-                            threadId: string;
-                            /** @enum {string} */
-                            direction: "inbound" | "outbound";
-                            status: string;
-                            from: {
-                                name?: string | null;
-                                address: string;
-                            };
-                            to: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            cc: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            subject: string;
-                            snippet: string;
-                            extracted: {
-                                codes: string[];
-                                links: {
-                                    url: string;
-                                    text?: string | null;
-                                    /** @enum {string} */
-                                    kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                                }[];
-                                events: {
-                                    title: string;
-                                    start: string | null;
-                                    end: string | null;
-                                    allDay: boolean;
-                                    location: string | null;
-                                    organizer: string | null;
-                                    url: string | null;
-                                    method: string | null;
-                                    uid: string | null;
-                                }[];
-                                receipt: {
-                                    merchant: string | null;
-                                    total: number | null;
-                                    currency: string | null;
-                                    orderNumber: string | null;
-                                } | null;
-                                tracking: {
-                                    /** @enum {string} */
-                                    carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                    number: string;
-                                    url: string | null;
-                                }[];
-                            };
-                            security: {
-                                /** @enum {string} */
-                                risk: "low" | "medium" | "high";
-                                score: number;
-                                reasons: string[];
-                                hiddenContent: boolean;
-                                /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                                sender?: ("verified" | "failed" | "unknown") | null;
-                            } | null;
-                            sendAt: string | null;
-                            /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                            heldReason: string | null;
-                            labels: string[];
-                            isRead: boolean;
-                            isStarred: boolean;
-                            isArchived: boolean;
-                            isSpam: boolean;
-                            attachmentCount: number;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                        }[];
-                        nextCursor: string | null;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
+                    "application/json": components["schemas"]["MessagePage"];
                 };
             };
         };
@@ -2535,28 +1852,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    from?: string | null;
-                    /** @description One address or a list. Accepts `name <addr>` or bare `addr` forms. */
-                    to: string | string[];
-                    cc?: (string | string[]) | null;
-                    bcc?: (string | string[]) | null;
-                    replyTo?: (string | string[]) | null;
-                    subject: string;
-                    text?: string | null;
-                    html?: string | null;
-                    attachments?: {
-                        filename: string;
-                        contentType?: string | null;
-                        content: string;
-                    }[] | null;
-                    headers?: {
-                        [key: string]: string;
-                    } | null;
-                    labels?: string[] | null;
-                    sendAt?: string | null;
-                    idempotencyKey?: string | null;
-                };
+                "application/json": components["schemas"]["SendPayload"];
             };
         };
         responses: {
@@ -2566,181 +1862,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        threadId: string;
-                        /** @enum {string} */
-                        direction: "inbound" | "outbound";
-                        status: string;
-                        from: {
-                            name?: string | null;
-                            address: string;
-                        };
-                        to: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        cc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        subject: string;
-                        snippet: string;
-                        extracted: {
-                            codes: string[];
-                            links: {
-                                url: string;
-                                text?: string | null;
-                                /** @enum {string} */
-                                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                            }[];
-                            events: {
-                                title: string;
-                                start: string | null;
-                                end: string | null;
-                                allDay: boolean;
-                                location: string | null;
-                                organizer: string | null;
-                                url: string | null;
-                                method: string | null;
-                                uid: string | null;
-                            }[];
-                            receipt: {
-                                merchant: string | null;
-                                total: number | null;
-                                currency: string | null;
-                                orderNumber: string | null;
-                            } | null;
-                            tracking: {
-                                /** @enum {string} */
-                                carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                number: string;
-                                url: string | null;
-                            }[];
-                        };
-                        security: {
-                            /** @enum {string} */
-                            risk: "low" | "medium" | "high";
-                            score: number;
-                            reasons: string[];
-                            hiddenContent: boolean;
-                            /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                            sender?: ("verified" | "failed" | "unknown") | null;
-                        } | null;
-                        sendAt: string | null;
-                        /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                        heldReason: string | null;
-                        labels: string[];
-                        isRead: boolean;
-                        isStarred: boolean;
-                        isArchived: boolean;
-                        isSpam: boolean;
-                        attachmentCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        bcc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        replyTo: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        text: string | null;
-                        html: string | null;
-                        safeText: string | null;
-                        headers: {
-                            [key: string]: string;
-                        };
-                        rfcMessageId: string | null;
-                        inReplyTo: string | null;
-                        verdicts: {
-                            spam?: string | null;
-                            virus?: string | null;
-                            spf?: string | null;
-                            dkim?: string | null;
-                            dmarc?: string | null;
-                        };
-                        error: string | null;
-                        sizeBytes: number;
-                        attachments: {
-                            id: string;
-                            filename: string;
-                            contentType: string;
-                            size: number;
-                            inline: boolean;
-                            contentId: string | null;
-                            downloadUrl: string;
-                            extractedText: string | null;
-                        }[];
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description QuotaExceeded */
-            402: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuotaExceededEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
-                };
-            };
-            /** @description DeliveryFailed */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeliveryFailedEncoded"];
+                    "application/json": components["schemas"]["Message"];
                 };
             };
         };
@@ -2766,139 +1888,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        message: {
-                            id: string;
-                            inboxId: string;
-                            threadId: string;
-                            /** @enum {string} */
-                            direction: "inbound" | "outbound";
-                            status: string;
-                            from: {
-                                name?: string | null;
-                                address: string;
-                            };
-                            to: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            cc: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            subject: string;
-                            snippet: string;
-                            extracted: {
-                                codes: string[];
-                                links: {
-                                    url: string;
-                                    text?: string | null;
-                                    /** @enum {string} */
-                                    kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                                }[];
-                                events: {
-                                    title: string;
-                                    start: string | null;
-                                    end: string | null;
-                                    allDay: boolean;
-                                    location: string | null;
-                                    organizer: string | null;
-                                    url: string | null;
-                                    method: string | null;
-                                    uid: string | null;
-                                }[];
-                                receipt: {
-                                    merchant: string | null;
-                                    total: number | null;
-                                    currency: string | null;
-                                    orderNumber: string | null;
-                                } | null;
-                                tracking: {
-                                    /** @enum {string} */
-                                    carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                    number: string;
-                                    url: string | null;
-                                }[];
-                            };
-                            security: {
-                                /** @enum {string} */
-                                risk: "low" | "medium" | "high";
-                                score: number;
-                                reasons: string[];
-                                hiddenContent: boolean;
-                                /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                                sender?: ("verified" | "failed" | "unknown") | null;
-                            } | null;
-                            sendAt: string | null;
-                            /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                            heldReason: string | null;
-                            labels: string[];
-                            isRead: boolean;
-                            isStarred: boolean;
-                            isArchived: boolean;
-                            isSpam: boolean;
-                            attachmentCount: number;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                            bcc: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            replyTo: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            text: string | null;
-                            html: string | null;
-                            safeText: string | null;
-                            headers: {
-                                [key: string]: string;
-                            };
-                            rfcMessageId: string | null;
-                            inReplyTo: string | null;
-                            verdicts: {
-                                spam?: string | null;
-                                virus?: string | null;
-                                spf?: string | null;
-                                dkim?: string | null;
-                                dmarc?: string | null;
-                            };
-                            error: string | null;
-                            sizeBytes: number;
-                            attachments: {
-                                id: string;
-                                filename: string;
-                                contentType: string;
-                                size: number;
-                                inline: boolean;
-                                contentId: string | null;
-                                downloadUrl: string;
-                                extractedText: string | null;
-                            }[];
-                        } | null;
-                        timedOut: boolean;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["WaitResult"];
                 };
             };
         };
@@ -2922,136 +1912,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        threadId: string;
-                        /** @enum {string} */
-                        direction: "inbound" | "outbound";
-                        status: string;
-                        from: {
-                            name?: string | null;
-                            address: string;
-                        };
-                        to: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        cc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        subject: string;
-                        snippet: string;
-                        extracted: {
-                            codes: string[];
-                            links: {
-                                url: string;
-                                text?: string | null;
-                                /** @enum {string} */
-                                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                            }[];
-                            events: {
-                                title: string;
-                                start: string | null;
-                                end: string | null;
-                                allDay: boolean;
-                                location: string | null;
-                                organizer: string | null;
-                                url: string | null;
-                                method: string | null;
-                                uid: string | null;
-                            }[];
-                            receipt: {
-                                merchant: string | null;
-                                total: number | null;
-                                currency: string | null;
-                                orderNumber: string | null;
-                            } | null;
-                            tracking: {
-                                /** @enum {string} */
-                                carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                number: string;
-                                url: string | null;
-                            }[];
-                        };
-                        security: {
-                            /** @enum {string} */
-                            risk: "low" | "medium" | "high";
-                            score: number;
-                            reasons: string[];
-                            hiddenContent: boolean;
-                            /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                            sender?: ("verified" | "failed" | "unknown") | null;
-                        } | null;
-                        sendAt: string | null;
-                        /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                        heldReason: string | null;
-                        labels: string[];
-                        isRead: boolean;
-                        isStarred: boolean;
-                        isArchived: boolean;
-                        isSpam: boolean;
-                        attachmentCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        bcc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        replyTo: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        text: string | null;
-                        html: string | null;
-                        safeText: string | null;
-                        headers: {
-                            [key: string]: string;
-                        };
-                        rfcMessageId: string | null;
-                        inReplyTo: string | null;
-                        verdicts: {
-                            spam?: string | null;
-                            virus?: string | null;
-                            spf?: string | null;
-                            dkim?: string | null;
-                            dmarc?: string | null;
-                        };
-                        error: string | null;
-                        sizeBytes: number;
-                        attachments: {
-                            id: string;
-                            filename: string;
-                            contentType: string;
-                            size: number;
-                            inline: boolean;
-                            contentId: string | null;
-                            downloadUrl: string;
-                            extractedText: string | null;
-                        }[];
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["Message"];
                 };
             };
         };
@@ -3073,27 +1934,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        ok: boolean;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["Ok"];
                 };
             };
         };
@@ -3109,13 +1950,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    isRead?: boolean | null;
-                    isStarred?: boolean | null;
-                    isArchived?: boolean | null;
-                    isSpam?: boolean | null;
-                    labels?: string[] | null;
-                };
+                "application/json": components["schemas"]["UpdateMessagePayload"];
             };
         };
         responses: {
@@ -3125,101 +1960,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        threadId: string;
-                        /** @enum {string} */
-                        direction: "inbound" | "outbound";
-                        status: string;
-                        from: {
-                            name?: string | null;
-                            address: string;
-                        };
-                        to: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        cc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        subject: string;
-                        snippet: string;
-                        extracted: {
-                            codes: string[];
-                            links: {
-                                url: string;
-                                text?: string | null;
-                                /** @enum {string} */
-                                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                            }[];
-                            events: {
-                                title: string;
-                                start: string | null;
-                                end: string | null;
-                                allDay: boolean;
-                                location: string | null;
-                                organizer: string | null;
-                                url: string | null;
-                                method: string | null;
-                                uid: string | null;
-                            }[];
-                            receipt: {
-                                merchant: string | null;
-                                total: number | null;
-                                currency: string | null;
-                                orderNumber: string | null;
-                            } | null;
-                            tracking: {
-                                /** @enum {string} */
-                                carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                number: string;
-                                url: string | null;
-                            }[];
-                        };
-                        security: {
-                            /** @enum {string} */
-                            risk: "low" | "medium" | "high";
-                            score: number;
-                            reasons: string[];
-                            hiddenContent: boolean;
-                            /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                            sender?: ("verified" | "failed" | "unknown") | null;
-                        } | null;
-                        sendAt: string | null;
-                        /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                        heldReason: string | null;
-                        labels: string[];
-                        isRead: boolean;
-                        isStarred: boolean;
-                        isArchived: boolean;
-                        isSpam: boolean;
-                        attachmentCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["MessageSummary"];
                 };
             };
         };
@@ -3241,145 +1982,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        threadId: string;
-                        /** @enum {string} */
-                        direction: "inbound" | "outbound";
-                        status: string;
-                        from: {
-                            name?: string | null;
-                            address: string;
-                        };
-                        to: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        cc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        subject: string;
-                        snippet: string;
-                        extracted: {
-                            codes: string[];
-                            links: {
-                                url: string;
-                                text?: string | null;
-                                /** @enum {string} */
-                                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                            }[];
-                            events: {
-                                title: string;
-                                start: string | null;
-                                end: string | null;
-                                allDay: boolean;
-                                location: string | null;
-                                organizer: string | null;
-                                url: string | null;
-                                method: string | null;
-                                uid: string | null;
-                            }[];
-                            receipt: {
-                                merchant: string | null;
-                                total: number | null;
-                                currency: string | null;
-                                orderNumber: string | null;
-                            } | null;
-                            tracking: {
-                                /** @enum {string} */
-                                carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                number: string;
-                                url: string | null;
-                            }[];
-                        };
-                        security: {
-                            /** @enum {string} */
-                            risk: "low" | "medium" | "high";
-                            score: number;
-                            reasons: string[];
-                            hiddenContent: boolean;
-                            /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                            sender?: ("verified" | "failed" | "unknown") | null;
-                        } | null;
-                        sendAt: string | null;
-                        /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                        heldReason: string | null;
-                        labels: string[];
-                        isRead: boolean;
-                        isStarred: boolean;
-                        isArchived: boolean;
-                        isSpam: boolean;
-                        attachmentCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        bcc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        replyTo: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        text: string | null;
-                        html: string | null;
-                        safeText: string | null;
-                        headers: {
-                            [key: string]: string;
-                        };
-                        rfcMessageId: string | null;
-                        inReplyTo: string | null;
-                        verdicts: {
-                            spam?: string | null;
-                            virus?: string | null;
-                            spf?: string | null;
-                            dkim?: string | null;
-                            dmarc?: string | null;
-                        };
-                        error: string | null;
-                        sizeBytes: number;
-                        attachments: {
-                            id: string;
-                            filename: string;
-                            contentType: string;
-                            size: number;
-                            inline: boolean;
-                            contentId: string | null;
-                            downloadUrl: string;
-                            extractedText: string | null;
-                        }[];
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
+                    "application/json": components["schemas"]["Message"];
                 };
             };
         };
@@ -3395,18 +1998,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    text?: string | null;
-                    html?: string | null;
-                    replyAll?: boolean | null;
-                    attachments?: {
-                        filename: string;
-                        contentType?: string | null;
-                        content: string;
-                    }[] | null;
-                    sendAt?: string | null;
-                    idempotencyKey?: string | null;
-                };
+                "application/json": components["schemas"]["ReplyPayload"];
             };
         };
         responses: {
@@ -3416,181 +2008,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        threadId: string;
-                        /** @enum {string} */
-                        direction: "inbound" | "outbound";
-                        status: string;
-                        from: {
-                            name?: string | null;
-                            address: string;
-                        };
-                        to: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        cc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        subject: string;
-                        snippet: string;
-                        extracted: {
-                            codes: string[];
-                            links: {
-                                url: string;
-                                text?: string | null;
-                                /** @enum {string} */
-                                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                            }[];
-                            events: {
-                                title: string;
-                                start: string | null;
-                                end: string | null;
-                                allDay: boolean;
-                                location: string | null;
-                                organizer: string | null;
-                                url: string | null;
-                                method: string | null;
-                                uid: string | null;
-                            }[];
-                            receipt: {
-                                merchant: string | null;
-                                total: number | null;
-                                currency: string | null;
-                                orderNumber: string | null;
-                            } | null;
-                            tracking: {
-                                /** @enum {string} */
-                                carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                number: string;
-                                url: string | null;
-                            }[];
-                        };
-                        security: {
-                            /** @enum {string} */
-                            risk: "low" | "medium" | "high";
-                            score: number;
-                            reasons: string[];
-                            hiddenContent: boolean;
-                            /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                            sender?: ("verified" | "failed" | "unknown") | null;
-                        } | null;
-                        sendAt: string | null;
-                        /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                        heldReason: string | null;
-                        labels: string[];
-                        isRead: boolean;
-                        isStarred: boolean;
-                        isArchived: boolean;
-                        isSpam: boolean;
-                        attachmentCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        bcc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        replyTo: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        text: string | null;
-                        html: string | null;
-                        safeText: string | null;
-                        headers: {
-                            [key: string]: string;
-                        };
-                        rfcMessageId: string | null;
-                        inReplyTo: string | null;
-                        verdicts: {
-                            spam?: string | null;
-                            virus?: string | null;
-                            spf?: string | null;
-                            dkim?: string | null;
-                            dmarc?: string | null;
-                        };
-                        error: string | null;
-                        sizeBytes: number;
-                        attachments: {
-                            id: string;
-                            filename: string;
-                            contentType: string;
-                            size: number;
-                            inline: boolean;
-                            contentId: string | null;
-                            downloadUrl: string;
-                            extractedText: string | null;
-                        }[];
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description QuotaExceeded */
-            402: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuotaExceededEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
-                };
-            };
-            /** @description DeliveryFailed */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeliveryFailedEncoded"];
+                    "application/json": components["schemas"]["Message"];
                 };
             };
         };
@@ -3606,13 +2024,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    /** @description One address or a list. Accepts `name <addr>` or bare `addr` forms. */
-                    to: string | string[];
-                    text?: string | null;
-                    sendAt?: string | null;
-                    idempotencyKey?: string | null;
-                };
+                "application/json": components["schemas"]["ForwardPayload"];
             };
         };
         responses: {
@@ -3622,181 +2034,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        threadId: string;
-                        /** @enum {string} */
-                        direction: "inbound" | "outbound";
-                        status: string;
-                        from: {
-                            name?: string | null;
-                            address: string;
-                        };
-                        to: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        cc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        subject: string;
-                        snippet: string;
-                        extracted: {
-                            codes: string[];
-                            links: {
-                                url: string;
-                                text?: string | null;
-                                /** @enum {string} */
-                                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                            }[];
-                            events: {
-                                title: string;
-                                start: string | null;
-                                end: string | null;
-                                allDay: boolean;
-                                location: string | null;
-                                organizer: string | null;
-                                url: string | null;
-                                method: string | null;
-                                uid: string | null;
-                            }[];
-                            receipt: {
-                                merchant: string | null;
-                                total: number | null;
-                                currency: string | null;
-                                orderNumber: string | null;
-                            } | null;
-                            tracking: {
-                                /** @enum {string} */
-                                carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                number: string;
-                                url: string | null;
-                            }[];
-                        };
-                        security: {
-                            /** @enum {string} */
-                            risk: "low" | "medium" | "high";
-                            score: number;
-                            reasons: string[];
-                            hiddenContent: boolean;
-                            /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                            sender?: ("verified" | "failed" | "unknown") | null;
-                        } | null;
-                        sendAt: string | null;
-                        /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                        heldReason: string | null;
-                        labels: string[];
-                        isRead: boolean;
-                        isStarred: boolean;
-                        isArchived: boolean;
-                        isSpam: boolean;
-                        attachmentCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        bcc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        replyTo: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        text: string | null;
-                        html: string | null;
-                        safeText: string | null;
-                        headers: {
-                            [key: string]: string;
-                        };
-                        rfcMessageId: string | null;
-                        inReplyTo: string | null;
-                        verdicts: {
-                            spam?: string | null;
-                            virus?: string | null;
-                            spf?: string | null;
-                            dkim?: string | null;
-                            dmarc?: string | null;
-                        };
-                        error: string | null;
-                        sizeBytes: number;
-                        attachments: {
-                            id: string;
-                            filename: string;
-                            contentType: string;
-                            size: number;
-                            inline: boolean;
-                            contentId: string | null;
-                            downloadUrl: string;
-                            extractedText: string | null;
-                        }[];
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description QuotaExceeded */
-            402: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuotaExceededEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
-                };
-            };
-            /** @description DeliveryFailed */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeliveryFailedEncoded"];
+                    "application/json": components["schemas"]["Message"];
                 };
             };
         };
@@ -3818,27 +2056,7 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/octet-stream": string;
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
+                content?: never;
             };
         };
     };
@@ -3862,40 +2080,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        threads: {
-                            id: string;
-                            inboxId: string;
-                            subject: string;
-                            snippet: string;
-                            participants: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            messageCount: number;
-                            unreadCount: number;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            lastMessageAt: string;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                        }[];
-                        nextCursor: string | null;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
+                    "application/json": components["schemas"]["ThreadPage"];
                 };
             };
         };
@@ -3917,158 +2102,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        subject: string;
-                        snippet: string;
-                        participants: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        messageCount: number;
-                        unreadCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        lastMessageAt: string;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        messages: {
-                            id: string;
-                            inboxId: string;
-                            threadId: string;
-                            /** @enum {string} */
-                            direction: "inbound" | "outbound";
-                            status: string;
-                            from: {
-                                name?: string | null;
-                                address: string;
-                            };
-                            to: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            cc: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            subject: string;
-                            snippet: string;
-                            extracted: {
-                                codes: string[];
-                                links: {
-                                    url: string;
-                                    text?: string | null;
-                                    /** @enum {string} */
-                                    kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                                }[];
-                                events: {
-                                    title: string;
-                                    start: string | null;
-                                    end: string | null;
-                                    allDay: boolean;
-                                    location: string | null;
-                                    organizer: string | null;
-                                    url: string | null;
-                                    method: string | null;
-                                    uid: string | null;
-                                }[];
-                                receipt: {
-                                    merchant: string | null;
-                                    total: number | null;
-                                    currency: string | null;
-                                    orderNumber: string | null;
-                                } | null;
-                                tracking: {
-                                    /** @enum {string} */
-                                    carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                    number: string;
-                                    url: string | null;
-                                }[];
-                            };
-                            security: {
-                                /** @enum {string} */
-                                risk: "low" | "medium" | "high";
-                                score: number;
-                                reasons: string[];
-                                hiddenContent: boolean;
-                                /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                                sender?: ("verified" | "failed" | "unknown") | null;
-                            } | null;
-                            sendAt: string | null;
-                            /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                            heldReason: string | null;
-                            labels: string[];
-                            isRead: boolean;
-                            isStarred: boolean;
-                            isArchived: boolean;
-                            isSpam: boolean;
-                            attachmentCount: number;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                            bcc: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            replyTo: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            text: string | null;
-                            html: string | null;
-                            safeText: string | null;
-                            headers: {
-                                [key: string]: string;
-                            };
-                            rfcMessageId: string | null;
-                            inReplyTo: string | null;
-                            verdicts: {
-                                spam?: string | null;
-                                virus?: string | null;
-                                spf?: string | null;
-                                dkim?: string | null;
-                                dmarc?: string | null;
-                            };
-                            error: string | null;
-                            sizeBytes: number;
-                            attachments: {
-                                id: string;
-                                filename: string;
-                                contentType: string;
-                                size: number;
-                                inline: boolean;
-                                contentId: string | null;
-                                downloadUrl: string;
-                                extractedText: string | null;
-                            }[];
-                        }[];
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["ThreadWithMessages"];
                 };
             };
         };
@@ -4092,95 +2126,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        messages: {
-                            id: string;
-                            inboxId: string;
-                            threadId: string;
-                            /** @enum {string} */
-                            direction: "inbound" | "outbound";
-                            status: string;
-                            from: {
-                                name?: string | null;
-                                address: string;
-                            };
-                            to: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            cc: {
-                                name?: string | null;
-                                address: string;
-                            }[];
-                            subject: string;
-                            snippet: string;
-                            extracted: {
-                                codes: string[];
-                                links: {
-                                    url: string;
-                                    text?: string | null;
-                                    /** @enum {string} */
-                                    kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                                }[];
-                                events: {
-                                    title: string;
-                                    start: string | null;
-                                    end: string | null;
-                                    allDay: boolean;
-                                    location: string | null;
-                                    organizer: string | null;
-                                    url: string | null;
-                                    method: string | null;
-                                    uid: string | null;
-                                }[];
-                                receipt: {
-                                    merchant: string | null;
-                                    total: number | null;
-                                    currency: string | null;
-                                    orderNumber: string | null;
-                                } | null;
-                                tracking: {
-                                    /** @enum {string} */
-                                    carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                    number: string;
-                                    url: string | null;
-                                }[];
-                            };
-                            security: {
-                                /** @enum {string} */
-                                risk: "low" | "medium" | "high";
-                                score: number;
-                                reasons: string[];
-                                hiddenContent: boolean;
-                                /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                                sender?: ("verified" | "failed" | "unknown") | null;
-                            } | null;
-                            sendAt: string | null;
-                            /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                            heldReason: string | null;
-                            labels: string[];
-                            isRead: boolean;
-                            isStarred: boolean;
-                            isArchived: boolean;
-                            isSpam: boolean;
-                            attachmentCount: number;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                        }[];
-                        nextCursor: string | null;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
+                    "application/json": components["schemas"]["MessagePage"];
                 };
             };
         };
@@ -4194,23 +2140,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    from?: string | null;
-                    to?: (string | string[]) | null;
-                    cc?: (string | string[]) | null;
-                    bcc?: (string | string[]) | null;
-                    replyTo?: (string | string[]) | null;
-                    subject?: string | null;
-                    text?: string | null;
-                    html?: string | null;
-                    attachments?: {
-                        filename: string;
-                        contentType?: string | null;
-                        content: string;
-                    }[] | null;
-                    replyToMessageId?: string | null;
-                    replyAll?: boolean | null;
-                };
+                "application/json": components["schemas"]["DraftPayload"];
             };
         };
         responses: {
@@ -4220,181 +2150,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        threadId: string;
-                        /** @enum {string} */
-                        direction: "inbound" | "outbound";
-                        status: string;
-                        from: {
-                            name?: string | null;
-                            address: string;
-                        };
-                        to: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        cc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        subject: string;
-                        snippet: string;
-                        extracted: {
-                            codes: string[];
-                            links: {
-                                url: string;
-                                text?: string | null;
-                                /** @enum {string} */
-                                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                            }[];
-                            events: {
-                                title: string;
-                                start: string | null;
-                                end: string | null;
-                                allDay: boolean;
-                                location: string | null;
-                                organizer: string | null;
-                                url: string | null;
-                                method: string | null;
-                                uid: string | null;
-                            }[];
-                            receipt: {
-                                merchant: string | null;
-                                total: number | null;
-                                currency: string | null;
-                                orderNumber: string | null;
-                            } | null;
-                            tracking: {
-                                /** @enum {string} */
-                                carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                number: string;
-                                url: string | null;
-                            }[];
-                        };
-                        security: {
-                            /** @enum {string} */
-                            risk: "low" | "medium" | "high";
-                            score: number;
-                            reasons: string[];
-                            hiddenContent: boolean;
-                            /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                            sender?: ("verified" | "failed" | "unknown") | null;
-                        } | null;
-                        sendAt: string | null;
-                        /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                        heldReason: string | null;
-                        labels: string[];
-                        isRead: boolean;
-                        isStarred: boolean;
-                        isArchived: boolean;
-                        isSpam: boolean;
-                        attachmentCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        bcc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        replyTo: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        text: string | null;
-                        html: string | null;
-                        safeText: string | null;
-                        headers: {
-                            [key: string]: string;
-                        };
-                        rfcMessageId: string | null;
-                        inReplyTo: string | null;
-                        verdicts: {
-                            spam?: string | null;
-                            virus?: string | null;
-                            spf?: string | null;
-                            dkim?: string | null;
-                            dmarc?: string | null;
-                        };
-                        error: string | null;
-                        sizeBytes: number;
-                        attachments: {
-                            id: string;
-                            filename: string;
-                            contentType: string;
-                            size: number;
-                            inline: boolean;
-                            contentId: string | null;
-                            downloadUrl: string;
-                            extractedText: string | null;
-                        }[];
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description QuotaExceeded */
-            402: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuotaExceededEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
-                };
-            };
-            /** @description DeliveryFailed */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeliveryFailedEncoded"];
+                    "application/json": components["schemas"]["Message"];
                 };
             };
         };
@@ -4416,36 +2172,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        ok: boolean;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
+                    "application/json": components["schemas"]["Ok"];
                 };
             };
         };
@@ -4461,23 +2188,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    from?: string | null;
-                    to?: (string | string[]) | null;
-                    cc?: (string | string[]) | null;
-                    bcc?: (string | string[]) | null;
-                    replyTo?: (string | string[]) | null;
-                    subject?: string | null;
-                    text?: string | null;
-                    html?: string | null;
-                    attachments?: {
-                        filename: string;
-                        contentType?: string | null;
-                        content: string;
-                    }[] | null;
-                    replyToMessageId?: string | null;
-                    replyAll?: boolean | null;
-                };
+                "application/json": components["schemas"]["DraftPayload"];
             };
         };
         responses: {
@@ -4487,181 +2198,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        threadId: string;
-                        /** @enum {string} */
-                        direction: "inbound" | "outbound";
-                        status: string;
-                        from: {
-                            name?: string | null;
-                            address: string;
-                        };
-                        to: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        cc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        subject: string;
-                        snippet: string;
-                        extracted: {
-                            codes: string[];
-                            links: {
-                                url: string;
-                                text?: string | null;
-                                /** @enum {string} */
-                                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                            }[];
-                            events: {
-                                title: string;
-                                start: string | null;
-                                end: string | null;
-                                allDay: boolean;
-                                location: string | null;
-                                organizer: string | null;
-                                url: string | null;
-                                method: string | null;
-                                uid: string | null;
-                            }[];
-                            receipt: {
-                                merchant: string | null;
-                                total: number | null;
-                                currency: string | null;
-                                orderNumber: string | null;
-                            } | null;
-                            tracking: {
-                                /** @enum {string} */
-                                carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                number: string;
-                                url: string | null;
-                            }[];
-                        };
-                        security: {
-                            /** @enum {string} */
-                            risk: "low" | "medium" | "high";
-                            score: number;
-                            reasons: string[];
-                            hiddenContent: boolean;
-                            /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                            sender?: ("verified" | "failed" | "unknown") | null;
-                        } | null;
-                        sendAt: string | null;
-                        /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                        heldReason: string | null;
-                        labels: string[];
-                        isRead: boolean;
-                        isStarred: boolean;
-                        isArchived: boolean;
-                        isSpam: boolean;
-                        attachmentCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        bcc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        replyTo: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        text: string | null;
-                        html: string | null;
-                        safeText: string | null;
-                        headers: {
-                            [key: string]: string;
-                        };
-                        rfcMessageId: string | null;
-                        inReplyTo: string | null;
-                        verdicts: {
-                            spam?: string | null;
-                            virus?: string | null;
-                            spf?: string | null;
-                            dkim?: string | null;
-                            dmarc?: string | null;
-                        };
-                        error: string | null;
-                        sizeBytes: number;
-                        attachments: {
-                            id: string;
-                            filename: string;
-                            contentType: string;
-                            size: number;
-                            inline: boolean;
-                            contentId: string | null;
-                            downloadUrl: string;
-                            extractedText: string | null;
-                        }[];
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description QuotaExceeded */
-            402: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuotaExceededEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
-                };
-            };
-            /** @description DeliveryFailed */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeliveryFailedEncoded"];
+                    "application/json": components["schemas"]["Message"];
                 };
             };
         };
@@ -4678,7 +2215,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    sendAt?: string | null;
+                    sendAt?: string;
                 };
             };
         };
@@ -4689,181 +2226,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        threadId: string;
-                        /** @enum {string} */
-                        direction: "inbound" | "outbound";
-                        status: string;
-                        from: {
-                            name?: string | null;
-                            address: string;
-                        };
-                        to: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        cc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        subject: string;
-                        snippet: string;
-                        extracted: {
-                            codes: string[];
-                            links: {
-                                url: string;
-                                text?: string | null;
-                                /** @enum {string} */
-                                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                            }[];
-                            events: {
-                                title: string;
-                                start: string | null;
-                                end: string | null;
-                                allDay: boolean;
-                                location: string | null;
-                                organizer: string | null;
-                                url: string | null;
-                                method: string | null;
-                                uid: string | null;
-                            }[];
-                            receipt: {
-                                merchant: string | null;
-                                total: number | null;
-                                currency: string | null;
-                                orderNumber: string | null;
-                            } | null;
-                            tracking: {
-                                /** @enum {string} */
-                                carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                number: string;
-                                url: string | null;
-                            }[];
-                        };
-                        security: {
-                            /** @enum {string} */
-                            risk: "low" | "medium" | "high";
-                            score: number;
-                            reasons: string[];
-                            hiddenContent: boolean;
-                            /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                            sender?: ("verified" | "failed" | "unknown") | null;
-                        } | null;
-                        sendAt: string | null;
-                        /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                        heldReason: string | null;
-                        labels: string[];
-                        isRead: boolean;
-                        isStarred: boolean;
-                        isArchived: boolean;
-                        isSpam: boolean;
-                        attachmentCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        bcc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        replyTo: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        text: string | null;
-                        html: string | null;
-                        safeText: string | null;
-                        headers: {
-                            [key: string]: string;
-                        };
-                        rfcMessageId: string | null;
-                        inReplyTo: string | null;
-                        verdicts: {
-                            spam?: string | null;
-                            virus?: string | null;
-                            spf?: string | null;
-                            dkim?: string | null;
-                            dmarc?: string | null;
-                        };
-                        error: string | null;
-                        sizeBytes: number;
-                        attachments: {
-                            id: string;
-                            filename: string;
-                            contentType: string;
-                            size: number;
-                            inline: boolean;
-                            contentId: string | null;
-                            downloadUrl: string;
-                            extractedText: string | null;
-                        }[];
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description QuotaExceeded */
-            402: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuotaExceededEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
-                };
-            };
-            /** @description DeliveryFailed */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeliveryFailedEncoded"];
+                    "application/json": components["schemas"]["Message"];
                 };
             };
         };
@@ -4883,136 +2246,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        threadId: string;
-                        /** @enum {string} */
-                        direction: "inbound" | "outbound";
-                        status: string;
-                        from: {
-                            name?: string | null;
-                            address: string;
-                        };
-                        to: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        cc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        subject: string;
-                        snippet: string;
-                        extracted: {
-                            codes: string[];
-                            links: {
-                                url: string;
-                                text?: string | null;
-                                /** @enum {string} */
-                                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                            }[];
-                            events: {
-                                title: string;
-                                start: string | null;
-                                end: string | null;
-                                allDay: boolean;
-                                location: string | null;
-                                organizer: string | null;
-                                url: string | null;
-                                method: string | null;
-                                uid: string | null;
-                            }[];
-                            receipt: {
-                                merchant: string | null;
-                                total: number | null;
-                                currency: string | null;
-                                orderNumber: string | null;
-                            } | null;
-                            tracking: {
-                                /** @enum {string} */
-                                carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                number: string;
-                                url: string | null;
-                            }[];
-                        };
-                        security: {
-                            /** @enum {string} */
-                            risk: "low" | "medium" | "high";
-                            score: number;
-                            reasons: string[];
-                            hiddenContent: boolean;
-                            /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                            sender?: ("verified" | "failed" | "unknown") | null;
-                        } | null;
-                        sendAt: string | null;
-                        /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                        heldReason: string | null;
-                        labels: string[];
-                        isRead: boolean;
-                        isStarred: boolean;
-                        isArchived: boolean;
-                        isSpam: boolean;
-                        attachmentCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        bcc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        replyTo: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        text: string | null;
-                        html: string | null;
-                        safeText: string | null;
-                        headers: {
-                            [key: string]: string;
-                        };
-                        rfcMessageId: string | null;
-                        inReplyTo: string | null;
-                        verdicts: {
-                            spam?: string | null;
-                            virus?: string | null;
-                            spf?: string | null;
-                            dkim?: string | null;
-                            dmarc?: string | null;
-                        };
-                        error: string | null;
-                        sizeBytes: number;
-                        attachments: {
-                            id: string;
-                            filename: string;
-                            contentType: string;
-                            size: number;
-                            inline: boolean;
-                            contentId: string | null;
-                            downloadUrl: string;
-                            extractedText: string | null;
-                        }[];
-                    }[];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
+                    "application/json": components["schemas"]["Message"][];
                 };
             };
         };
@@ -5034,181 +2268,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        threadId: string;
-                        /** @enum {string} */
-                        direction: "inbound" | "outbound";
-                        status: string;
-                        from: {
-                            name?: string | null;
-                            address: string;
-                        };
-                        to: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        cc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        subject: string;
-                        snippet: string;
-                        extracted: {
-                            codes: string[];
-                            links: {
-                                url: string;
-                                text?: string | null;
-                                /** @enum {string} */
-                                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                            }[];
-                            events: {
-                                title: string;
-                                start: string | null;
-                                end: string | null;
-                                allDay: boolean;
-                                location: string | null;
-                                organizer: string | null;
-                                url: string | null;
-                                method: string | null;
-                                uid: string | null;
-                            }[];
-                            receipt: {
-                                merchant: string | null;
-                                total: number | null;
-                                currency: string | null;
-                                orderNumber: string | null;
-                            } | null;
-                            tracking: {
-                                /** @enum {string} */
-                                carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                number: string;
-                                url: string | null;
-                            }[];
-                        };
-                        security: {
-                            /** @enum {string} */
-                            risk: "low" | "medium" | "high";
-                            score: number;
-                            reasons: string[];
-                            hiddenContent: boolean;
-                            /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                            sender?: ("verified" | "failed" | "unknown") | null;
-                        } | null;
-                        sendAt: string | null;
-                        /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                        heldReason: string | null;
-                        labels: string[];
-                        isRead: boolean;
-                        isStarred: boolean;
-                        isArchived: boolean;
-                        isSpam: boolean;
-                        attachmentCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        bcc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        replyTo: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        text: string | null;
-                        html: string | null;
-                        safeText: string | null;
-                        headers: {
-                            [key: string]: string;
-                        };
-                        rfcMessageId: string | null;
-                        inReplyTo: string | null;
-                        verdicts: {
-                            spam?: string | null;
-                            virus?: string | null;
-                            spf?: string | null;
-                            dkim?: string | null;
-                            dmarc?: string | null;
-                        };
-                        error: string | null;
-                        sizeBytes: number;
-                        attachments: {
-                            id: string;
-                            filename: string;
-                            contentType: string;
-                            size: number;
-                            inline: boolean;
-                            contentId: string | null;
-                            downloadUrl: string;
-                            extractedText: string | null;
-                        }[];
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description QuotaExceeded */
-            402: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuotaExceededEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
-                };
-            };
-            /** @description DeliveryFailed */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeliveryFailedEncoded"];
+                    "application/json": components["schemas"]["Message"];
                 };
             };
         };
@@ -5225,7 +2285,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    reason?: string | null;
+                    reason?: string;
                 };
             };
         };
@@ -5236,154 +2296,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        threadId: string;
-                        /** @enum {string} */
-                        direction: "inbound" | "outbound";
-                        status: string;
-                        from: {
-                            name?: string | null;
-                            address: string;
-                        };
-                        to: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        cc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        subject: string;
-                        snippet: string;
-                        extracted: {
-                            codes: string[];
-                            links: {
-                                url: string;
-                                text?: string | null;
-                                /** @enum {string} */
-                                kind: "verify" | "login" | "reset" | "unsubscribe" | "tracking" | "other";
-                            }[];
-                            events: {
-                                title: string;
-                                start: string | null;
-                                end: string | null;
-                                allDay: boolean;
-                                location: string | null;
-                                organizer: string | null;
-                                url: string | null;
-                                method: string | null;
-                                uid: string | null;
-                            }[];
-                            receipt: {
-                                merchant: string | null;
-                                total: number | null;
-                                currency: string | null;
-                                orderNumber: string | null;
-                            } | null;
-                            tracking: {
-                                /** @enum {string} */
-                                carrier: "ups" | "fedex" | "usps" | "dhl" | "other";
-                                number: string;
-                                url: string | null;
-                            }[];
-                        };
-                        security: {
-                            /** @enum {string} */
-                            risk: "low" | "medium" | "high";
-                            score: number;
-                            reasons: string[];
-                            hiddenContent: boolean;
-                            /** @description Is the From address authentic? `verified` = DMARC pass (or sent from another AGMX inbox); `failed` = authentication failed, the sender may be forged (codes and sign-in links are withheld); `unknown` = the sending domain publishes no policy. */
-                            sender?: ("verified" | "failed" | "unknown") | null;
-                        } | null;
-                        sendAt: string | null;
-                        /** @description Why the agent's send policy held this message for human approval. Null for mail that wasn't held. */
-                        heldReason: string | null;
-                        labels: string[];
-                        isRead: boolean;
-                        isStarred: boolean;
-                        isArchived: boolean;
-                        isSpam: boolean;
-                        attachmentCount: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        bcc: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        replyTo: {
-                            name?: string | null;
-                            address: string;
-                        }[];
-                        text: string | null;
-                        html: string | null;
-                        safeText: string | null;
-                        headers: {
-                            [key: string]: string;
-                        };
-                        rfcMessageId: string | null;
-                        inReplyTo: string | null;
-                        verdicts: {
-                            spam?: string | null;
-                            virus?: string | null;
-                            spf?: string | null;
-                            dkim?: string | null;
-                            dmarc?: string | null;
-                        };
-                        error: string | null;
-                        sizeBytes: number;
-                        attachments: {
-                            id: string;
-                            filename: string;
-                            contentType: string;
-                            size: number;
-                            inline: boolean;
-                            contentId: string | null;
-                            downloadUrl: string;
-                            extractedText: string | null;
-                        }[];
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
+                    "application/json": components["schemas"]["Message"];
                 };
             };
         };
@@ -5405,41 +2318,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        position: number;
-                        /** @enum {string} */
-                        field: "sender" | "domain" | "subject";
-                        value: string;
-                        /** @enum {string} */
-                        action: "allow" | "block" | "label" | "forward" | "webhook";
-                        target: string | null;
-                        enabled: boolean;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    }[];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["InboxRule"][];
                 };
             };
         };
@@ -5455,69 +2334,17 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    /** @enum {string} */
-                    field: "sender" | "domain" | "subject";
-                    value: string;
-                    /** @enum {string} */
-                    action: "allow" | "block" | "label" | "forward" | "webhook";
-                    target?: string | null;
-                    position?: number | null;
-                    enabled?: boolean | null;
-                };
+                "application/json": components["schemas"]["CreateRulePayload"];
             };
         };
         responses: {
-            /** @description Sender rules run before mail is stored. If an inbox has any `allow` rules, only matching senders get through. `block` drops matching mail; `label`, `forward` and `webhook` act on matching mail after it's stored. */
+            /** @description Success */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        position: number;
-                        /** @enum {string} */
-                        field: "sender" | "domain" | "subject";
-                        value: string;
-                        /** @enum {string} */
-                        action: "allow" | "block" | "label" | "forward" | "webhook";
-                        target: string | null;
-                        enabled: boolean;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
+                    "application/json": components["schemas"]["InboxRule"];
                 };
             };
         };
@@ -5539,27 +2366,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        ok: boolean;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["Ok"];
                 };
             };
         };
@@ -5575,67 +2382,17 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    field?: ("sender" | "domain" | "subject") | null;
-                    value?: string | null;
-                    action?: ("allow" | "block" | "label" | "forward" | "webhook") | null;
-                    target?: string | null;
-                    position?: number | null;
-                    enabled?: boolean | null;
-                };
+                "application/json": components["schemas"]["UpdateRulePayload"];
             };
         };
         responses: {
-            /** @description Sender rules run before mail is stored. If an inbox has any `allow` rules, only matching senders get through. `block` drops matching mail; `label`, `forward` and `webhook` act on matching mail after it's stored. */
+            /** @description Success */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        inboxId: string;
-                        position: number;
-                        /** @enum {string} */
-                        field: "sender" | "domain" | "subject";
-                        value: string;
-                        /** @enum {string} */
-                        action: "allow" | "block" | "label" | "forward" | "webhook";
-                        target: string | null;
-                        enabled: boolean;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
+                    "application/json": components["schemas"]["InboxRule"];
                 };
             };
         };
@@ -5655,47 +2412,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        name: string;
-                        status: string;
-                        dkimStatus: string;
-                        mxVerified: boolean;
-                        records: {
-                            /** @enum {string} */
-                            type: "MX" | "TXT" | "CNAME";
-                            name: string;
-                            value: string;
-                            priority?: number | null;
-                            purpose: string;
-                            /** @enum {string} */
-                            status: "verified" | "pending" | "unknown";
-                        }[];
-                        lastCheckedAt: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    }[];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
+                    "application/json": components["schemas"]["Domain"][];
                 };
             };
         };
@@ -5721,83 +2438,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        name: string;
-                        status: string;
-                        dkimStatus: string;
-                        mxVerified: boolean;
-                        records: {
-                            /** @enum {string} */
-                            type: "MX" | "TXT" | "CNAME";
-                            name: string;
-                            value: string;
-                            priority?: number | null;
-                            purpose: string;
-                            /** @enum {string} */
-                            status: "verified" | "pending" | "unknown";
-                        }[];
-                        lastCheckedAt: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description QuotaExceeded */
-            402: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuotaExceededEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
-                };
-            };
-            /** @description DeliveryFailed */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeliveryFailedEncoded"];
+                    "application/json": components["schemas"]["Domain"];
                 };
             };
         };
@@ -5819,56 +2460,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        name: string;
-                        status: string;
-                        dkimStatus: string;
-                        mxVerified: boolean;
-                        records: {
-                            /** @enum {string} */
-                            type: "MX" | "TXT" | "CNAME";
-                            name: string;
-                            value: string;
-                            priority?: number | null;
-                            purpose: string;
-                            /** @enum {string} */
-                            status: "verified" | "pending" | "unknown";
-                        }[];
-                        lastCheckedAt: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["Domain"];
                 };
             };
         };
@@ -5890,36 +2482,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        ok: boolean;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["Ok"];
                 };
             };
         };
@@ -5941,56 +2504,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        name: string;
-                        status: string;
-                        dkimStatus: string;
-                        mxVerified: boolean;
-                        records: {
-                            /** @enum {string} */
-                            type: "MX" | "TXT" | "CNAME";
-                            name: string;
-                            value: string;
-                            priority?: number | null;
-                            purpose: string;
-                            /** @enum {string} */
-                            status: "verified" | "pending" | "unknown";
-                        }[];
-                        lastCheckedAt: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["Domain"];
                 };
             };
         };
@@ -6010,39 +2524,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        name: string;
-                        prefix: string;
-                        agentId: string | null;
-                        agentName: string | null;
-                        /** @enum {string} */
-                        scope: "account" | "agent";
-                        lastUsedAt: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    }[];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
+                    "application/json": components["schemas"]["ApiKey"][];
                 };
             };
         };
@@ -6056,10 +2538,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    name: string;
-                    agentId?: string | null;
-                };
+                "application/json": components["schemas"]["CreateApiKeyPayload"];
             };
         };
         responses: {
@@ -6069,51 +2548,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        apiKey: {
-                            id: string;
-                            name: string;
-                            prefix: string;
-                            agentId: string | null;
-                            agentName: string | null;
-                            /** @enum {string} */
-                            scope: "account" | "agent";
-                            lastUsedAt: string | null;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                        };
-                        key: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["CreatedApiKey"];
                 };
             };
         };
@@ -6135,36 +2570,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        ok: boolean;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["Ok"];
                 };
             };
         };
@@ -6178,12 +2584,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    name: string;
-                    description?: string | null;
-                    username?: string | null;
-                    ownerEmail?: string | null;
-                };
+                "application/json": components["schemas"]["StartSignupPayload"];
             };
         };
         responses: {
@@ -6193,38 +2594,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        signupId: string;
-                        userCode: string;
-                        pollToken: string;
-                        approvalUrl: string;
-                        pollUrl: string;
-                        pollIntervalSeconds: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        expiresAt: string;
-                        instructions: string;
-                    };
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
+                    "application/json": components["schemas"]["StartSignupResult"];
                 };
             };
         };
@@ -6248,103 +2618,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        /** @enum {string} */
-                        status: "pending" | "approved" | "denied" | "expired" | "completed";
-                        apiKey: string | null;
-                        agent: {
-                            id: string;
-                            name: string;
-                            description: string | null;
-                            color: string;
-                            status: string;
-                            webhookUrl: string | null;
-                            /**
-                             * @description How mail sent with this agent's key is released: `auto` sends immediately, `first_contact` holds mail to recipients the inbox has never exchanged mail with, `all` holds everything for human approval.
-                             * @enum {string}
-                             */
-                            sendPolicy: "auto" | "first_contact" | "all";
-                            approveAttachments: boolean;
-                            sendingPaused: {
-                                /**
-                                 * Format: date-time
-                                 * @description ISO-8601 timestamp
-                                 */
-                                at: string;
-                                reason: string | null;
-                            } | null;
-                            inboxes: {
-                                id: string;
-                                agentId: string;
-                                address: string;
-                                localPart: string;
-                                domain: string;
-                                displayName: string | null;
-                                status: string;
-                                unreadCount: number;
-                                messageCount: number;
-                                temporary: boolean;
-                                expiresAt: string | null;
-                                maxMessages: number | null;
-                                lastMessageAt: string | null;
-                                /**
-                                 * Format: date-time
-                                 * @description ISO-8601 timestamp
-                                 */
-                                createdAt: string;
-                            }[];
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            updatedAt: string;
-                        } | null;
-                        inbox: {
-                            id: string;
-                            agentId: string;
-                            address: string;
-                            localPart: string;
-                            domain: string;
-                            displayName: string | null;
-                            status: string;
-                            unreadCount: number;
-                            messageCount: number;
-                            temporary: boolean;
-                            expiresAt: string | null;
-                            maxMessages: number | null;
-                            lastMessageAt: string | null;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                        } | null;
-                        mcpUrl: string;
-                        apiBaseUrl: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["SignupStatus"];
                 };
             };
         };
@@ -6364,45 +2638,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        userCode: string;
-                        agentName: string;
-                        description: string | null;
-                        requestedUsername: string | null;
-                        ownerEmail: string | null;
-                        status: string;
-                        clientIp: string | null;
-                        userAgent: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        expiresAt: string;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    }[];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
+                    "application/json": components["schemas"]["PendingSignup"][];
                 };
             };
         };
@@ -6424,54 +2660,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        userCode: string;
-                        agentName: string;
-                        description: string | null;
-                        requestedUsername: string | null;
-                        ownerEmail: string | null;
-                        status: string;
-                        clientIp: string | null;
-                        userAgent: string | null;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        expiresAt: string;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["PendingSignup"];
                 };
             };
         };
@@ -6487,10 +2676,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    username?: string | null;
-                    domain?: string | null;
-                };
+                "application/json": components["schemas"]["ApproveSignupPayload"];
             };
         };
         responses: {
@@ -6500,112 +2686,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        name: string;
-                        description: string | null;
-                        color: string;
-                        status: string;
-                        webhookUrl: string | null;
-                        /**
-                         * @description How mail sent with this agent's key is released: `auto` sends immediately, `first_contact` holds mail to recipients the inbox has never exchanged mail with, `all` holds everything for human approval.
-                         * @enum {string}
-                         */
-                        sendPolicy: "auto" | "first_contact" | "all";
-                        approveAttachments: boolean;
-                        sendingPaused: {
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            at: string;
-                            reason: string | null;
-                        } | null;
-                        inboxes: {
-                            id: string;
-                            agentId: string;
-                            address: string;
-                            localPart: string;
-                            domain: string;
-                            displayName: string | null;
-                            status: string;
-                            unreadCount: number;
-                            messageCount: number;
-                            temporary: boolean;
-                            expiresAt: string | null;
-                            maxMessages: number | null;
-                            lastMessageAt: string | null;
-                            /**
-                             * Format: date-time
-                             * @description ISO-8601 timestamp
-                             */
-                            createdAt: string;
-                        }[];
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        updatedAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description QuotaExceeded */
-            402: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QuotaExceededEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConflictEncoded"];
-                };
-            };
-            /** @description InvalidRequest */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvalidRequestEncoded"];
+                    "application/json": components["schemas"]["Agent"];
                 };
             };
         };
@@ -6627,36 +2708,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        ok: boolean;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["Ok"];
                 };
             };
         };
@@ -6676,39 +2728,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        email: string;
-                        name: string;
-                        role: string;
-                        plan: string;
-                        agents: number;
-                        inboxes: number;
-                        sentThisMonth: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    }[];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
+                    "application/json": components["schemas"]["AdminUser"][];
                 };
             };
         };
@@ -6724,10 +2744,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    plan?: ("free" | "pro" | "scale" | "unlimited") | null;
-                    role?: ("user" | "admin") | null;
-                };
+                "application/json": components["schemas"]["UpdateAdminUserPayload"];
             };
         };
         responses: {
@@ -6737,48 +2754,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        id: string;
-                        email: string;
-                        name: string;
-                        role: string;
-                        plan: string;
-                        agents: number;
-                        inboxes: number;
-                        sentThisMonth: number;
-                        /**
-                         * Format: date-time
-                         * @description ISO-8601 timestamp
-                         */
-                        createdAt: string;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
-                };
-            };
-            /** @description NotFound */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["NotFoundEncoded"];
+                    "application/json": components["schemas"]["AdminUser"];
                 };
             };
         };
@@ -6798,44 +2774,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        mailTransport: string;
-                        mailDomain: string;
-                        awsRegion: string;
-                        sesConfigured: boolean;
-                        inboundWebhookUrl: string;
-                        inboundTopics: number;
-                        production: boolean;
-                        allowedEmails: string[];
-                        sesAccount: {
-                            productionAccess: boolean;
-                            sendingEnabled: boolean;
-                            max24HourSend: number;
-                            sentLast24Hours: number;
-                            maxSendRate: number;
-                            reviewStatus: ("PENDING" | "GRANTED" | "DENIED" | "FAILED") | null;
-                            reviewCaseId: string | null;
-                        } | null;
-                        sesError: string | null;
-                    };
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnauthorizedEncoded"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ForbiddenEncoded"];
+                    "application/json": components["schemas"]["SystemStatus"];
                 };
             };
         };
