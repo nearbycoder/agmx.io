@@ -1,8 +1,8 @@
+import { mailService } from "~/server/services/Mail"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import postgres from "postgres"
 import { drizzle } from "drizzle-orm/postgres-js"
 import { migrate } from "drizzle-orm/postgres-js/migrator"
-import { Effect } from "effect"
 import { senderAuthentication, withholdSensitive, withSenderAuth } from "~/server/mail/security"
 import { pauseReason } from "~/server/services/Reputation"
 import { callerKey, checkRequest, clientIp, hit, resetRateLimits, RULES } from "~/server/rate-limit"
@@ -27,10 +27,6 @@ const call = async (method: string, path: string, body?: unknown, key = ownerKey
   return { status: res.status, body: text ? JSON.parse(text) : null }
 }
 
-const services = async () => {
-  const [{ runtime }, { Mail }, { Agents }] = await Promise.all([import("~/server/runtime"), import("~/server/services/Mail"), import("~/server/services/Agents")])
-  return { runtime, Mail, Agents }
-}
 
 const inject = async (
   to: string,
@@ -38,7 +34,7 @@ const inject = async (
   opts: { from?: string; subject?: string; text?: string; attachments?: Array<{ filename: string; contentType: string; content: Buffer }> } = {}
 ) => {
   const { composeMime } = await import("~/server/mail/compose")
-  const raw = await composeMime({
+  const raw = composeMime({
     from: { name: "GitHub", address: opts.from ?? "noreply@github.com" },
     to: [{ name: null, address: to }],
     cc: [],
@@ -50,8 +46,7 @@ const inject = async (
     messageId: `<${crypto.randomUUID()}@example.com>`,
     attachments: opts.attachments ?? []
   })
-  const { runtime, Mail } = await services()
-  return runtime.runPromise(Effect.flatMap(Effect.service(Mail), (m) => m.ingestRaw(raw, [to], verdicts)))
+  return mailService.ingestRaw(raw, [to], verdicts)
 }
 
 const latest = async (subject: string, folder = "inbox") => {
@@ -64,17 +59,17 @@ beforeAll(async () => {
   await sql.unsafe("drop schema if exists public cascade; drop schema if exists drizzle cascade; create schema public;")
   await migrate(drizzle(sql), { migrationsFolder: new URL("../drizzle", import.meta.url).pathname })
   await sql`insert into "user" (id, name, email, plan) values (${ownerId}, 'Owner', 'owner@example.com', 'pro')`
-  const [{ apiHandler }, { runtime, Agents }] = await Promise.all([import("~/server/http/web-handler"), services()])
-  handler = (req) => apiHandler.handler(req)
-  ownerKey = (await runtime.runPromise(Effect.flatMap(Effect.service(Agents), (a) => a.mintKey(ownerId, null, "test")))).key
+  const [{ handleApiRequest }, { agentsService }] = await Promise.all([import("~/server/http/web-handler"), import("~/server/services/Agents")])
+  handler = handleApiRequest
+  ownerKey = (await agentsService.mintKey(ownerId, null, "test")).key
   const created = await call("POST", "/agents", { name: "Herald", username: "herald", createApiKey: true })
   agent = { id: created.body.agent.id, key: created.body.apiKey, address: created.body.agent.inboxes[0].address }
 })
 
 afterAll(async () => {
   await sql.end()
-  const { runtime } = await import("~/server/runtime")
-  await runtime.dispose()
+  const { closeDatabase } = await import("~/server/services/Db")
+  await closeDatabase()
 })
 
 describe("sender authentication", () => {
@@ -163,14 +158,11 @@ describe("sending reputation", () => {
     const rows = await sql`select provider_message_id from messages where subject like 'Bulk %' and provider_message_id is not null`
     expect(rows.length).toBe(6)
 
-    const { runtime, Mail } = await services()
-    for (const row of rows.slice(0, 5))
-      await runtime.runPromise(
-        Effect.flatMap(Effect.service(Mail), (m) => m.applyDeliveryEvent(row.provider_message_id, "bounced", "Permanent/General: user unknown"))
-      )
+    for (const row of rows.slice(0, 5)) await mailService.applyDeliveryEvent(row.provider_message_id, "bounced", "Permanent/General: user unknown")
+    await mailService.applyDeliveryEvent(rows[5]!.provider_message_id, "bounced", "Transient/MailboxFull")
 
     const reputation = await call("GET", `/agents/${agent.id}/reputation`, undefined, agent.key)
-    expect(reputation.body.bounced).toBe(5)
+    expect(reputation.body).toMatchObject({ sent: 6, bounced: 5, complained: 0 })
     expect(reputation.body.sendingPaused?.reason).toMatch(/hard bounces/)
 
     const listed = await call("GET", `/agents/${agent.id}`)

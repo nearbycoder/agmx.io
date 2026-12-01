@@ -1,8 +1,8 @@
+import { mailService } from "~/server/services/Mail"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import postgres from "postgres"
 import { drizzle } from "drizzle-orm/postgres-js"
 import { migrate } from "drizzle-orm/postgres-js/migrator"
-import { Effect } from "effect"
 
 const url = process.env.DATABASE_URL!
 let handler: (req: Request) => Promise<Response>
@@ -21,14 +21,10 @@ const call = async (method: string, path: string, body?: unknown, key = ownerKey
   return { status: res.status, body: text ? JSON.parse(text) : null }
 }
 
-const runtimeCall = async <A = any>(f: (services: { Mail: any; Agents: any }) => Effect.Effect<A, any, any>): Promise<A> => {
-  const [{ runtime }, { Mail }, { Agents }] = await Promise.all([import("~/server/runtime"), import("~/server/services/Mail"), import("~/server/services/Agents")])
-  return runtime.runPromise(f({ Mail, Agents }) as Effect.Effect<A, never, never>)
-}
 
 const inject = async (to: string, opts: { from?: string; subject?: string; text?: string; html?: string; attachments?: Array<{ filename: string; contentType: string; content: Buffer }> }) => {
   const { composeMime } = await import("~/server/mail/compose")
-  const raw = await composeMime({
+  const raw = composeMime({
     from: { name: "Sender", address: opts.from ?? "someone@example.com" },
     to: [{ name: null, address: to }],
     cc: [],
@@ -40,7 +36,7 @@ const inject = async (to: string, opts: { from?: string; subject?: string; text?
     messageId: `<${crypto.randomUUID()}@example.com>`,
     attachments: opts.attachments ?? []
   })
-  return runtimeCall<{ delivered: number }>(({ Mail }) => Effect.flatMap(Effect.service(Mail), (m: any) => m.ingestRaw(raw, [to], {})))
+  return mailService.ingestRaw(raw, [to], {})
 }
 
 let agent: { id: string; key: string; inbox: string; address: string }
@@ -51,17 +47,17 @@ beforeAll(async () => {
   await migrate(drizzle(admin), { migrationsFolder: new URL("../drizzle", import.meta.url).pathname })
   await admin`insert into "user" (id, name, email, plan) values (${ownerId}, 'Owner', 'owner@example.com', 'pro')`
   await admin.end()
-  const [{ apiHandler }] = await Promise.all([import("~/server/http/web-handler")])
-  handler = (req) => apiHandler.handler(req)
-  ownerKey = (await runtimeCall<{ key: string }>(({ Agents }) => Effect.flatMap(Effect.service(Agents), (a: any) => a.mintKey(ownerId, null, "test")))).key
+  const [{ handleApiRequest }, { agentsService }] = await Promise.all([import("~/server/http/web-handler"), import("~/server/services/Agents")])
+  handler = handleApiRequest
+  ownerKey = (await agentsService.mintKey(ownerId, null, "test")).key
   const created = await call("POST", "/agents", { name: "Scout", username: "scout", createApiKey: true })
   agent = { id: created.body.agent.id, key: created.body.apiKey, inbox: created.body.agent.inboxes[0].id, address: created.body.agent.inboxes[0].address }
   await call("POST", "/agents", { name: "Ledger", username: "ledger" })
 })
 
 afterAll(async () => {
-  const { runtime } = await import("~/server/runtime")
-  await runtime.dispose()
+  const { closeDatabase } = await import("~/server/services/Db")
+  await closeDatabase()
 })
 
 describe("idempotent sends", () => {
@@ -99,8 +95,7 @@ describe("drafts and scheduling", () => {
     const pg = postgres(url, { max: 1 })
     await pg`update messages set send_at = now() - interval '1 second' where id = ${soon.body.id}`
     await pg.end()
-    const released = await runtimeCall(({ Mail }) => Effect.flatMap(Effect.service(Mail), (m: any) => m.processScheduled))
-    expect(released).toBe(1)
+    expect(await mailService.processScheduled()).toBe(1)
     expect((await call("GET", `/messages/${soon.body.id}`, undefined, agent.key)).body.status).toBe("sent")
   })
 })

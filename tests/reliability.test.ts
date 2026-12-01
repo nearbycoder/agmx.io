@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { mailService } from "~/server/services/Mail"
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import postgres from "postgres"
 import { drizzle } from "drizzle-orm/postgres-js"
 import { migrate } from "drizzle-orm/postgres-js/migrator"
-import { Effect } from "effect"
 
 /**
  * Things that only go wrong under retries, races, crashes and misbehaving peers:
@@ -27,10 +27,6 @@ const call = async (method: string, path: string, body?: unknown, key = ownerKey
   return { status: res.status, body: text ? JSON.parse(text) : null }
 }
 
-const mail = async <A = any>(f: (m: any) => Effect.Effect<A, any, any>): Promise<A> => {
-  const [{ runtime }, { Mail }] = await Promise.all([import("~/server/runtime"), import("~/server/services/Mail")])
-  return runtime.runPromise(Effect.flatMap(Effect.service(Mail), f) as Effect.Effect<A, never, never>)
-}
 
 const compose = async (to: string, opts: { from?: string; subject?: string; text?: string; headers?: Record<string, string>; messageId?: string } = {}) => {
   const { composeMime } = await import("~/server/mail/compose")
@@ -51,7 +47,7 @@ const compose = async (to: string, opts: { from?: string; subject?: string; text
 
 const ingest = async (to: string, opts: Parameters<typeof compose>[1] = {}) => {
   const raw = await compose(to, opts)
-  return mail<{ delivered: number }>((m) => m.ingestRaw(raw, [to], {}))
+  return mailService.ingestRaw(raw, [to], {})
 }
 
 const until = async (check: () => Promise<boolean>, ms = 5000) => {
@@ -74,13 +70,9 @@ beforeAll(async () => {
   await admin`insert into "user" (id, name, email, plan) values (${ownerId}, 'Owner', 'owner@example.com', 'pro')`
   await admin.end()
   sql = postgres(url, { max: 2, onnotice: () => {} })
-  const [{ apiHandler }, { runtime }, { Agents }] = await Promise.all([
-    import("~/server/http/web-handler"),
-    import("~/server/runtime"),
-    import("~/server/services/Agents")
-  ])
-  handler = (req) => apiHandler.handler(req)
-  ownerKey = (await runtime.runPromise(Effect.flatMap(Effect.service(Agents), (a) => a.mintKey(ownerId, null, "test")))).key
+  const [{ handleApiRequest }, { agentsService }] = await Promise.all([import("~/server/http/web-handler"), import("~/server/services/Agents")])
+  handler = handleApiRequest
+  ownerKey = (await agentsService.mintKey(ownerId, null, "test")).key
   const make = async (name: string): Promise<TestAgent> => {
     const created = await call("POST", "/agents", { name, username: name.toLowerCase(), createApiKey: true })
     expect(created.status).toBe(200)
@@ -92,8 +84,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await sql?.end()
-  const { runtime } = await import("~/server/runtime")
-  await runtime.dispose()
+  const { closeDatabase } = await import("~/server/services/Db")
+  await closeDatabase()
 })
 
 describe("idempotency under concurrency", () => {
@@ -123,7 +115,7 @@ describe("idempotency under concurrency", () => {
 describe("timestamps round-trip through the API", () => {
   it("`since` set to a message's createdAt excludes that message", async () => {
     const raw = await compose(scout.address, { subject: "Since check" })
-    await mail((m) => m.ingestRaw(raw, [scout.address], {}))
+    await mailService.ingestRaw(raw, [scout.address], {})
     const list = await call("GET", "/messages?q=Since%20check", undefined, scout.key)
     const message = list.body.messages[0]
     expect(message.subject).toBe("Since check")
@@ -147,17 +139,135 @@ describe("timestamps round-trip through the API", () => {
     } while (cursor)
     expect(seen.sort()).toEqual(["Page 0", "Page 1", "Page 2", "Page 3", "Page 4", "Page 5", "Page 6"])
   })
+
+  it("finds older literal substrings while honoring agent scope and changes to the sort date", async () => {
+    const needle = "Ref%_\\Key"
+    await sql`insert into threads (id, user_id, inbox_id) values ('thr_search', ${ownerId}, ${scout.inbox}), ('thr_search_other', ${ownerId}, ${ledger.inbox})`
+    await sql`insert into messages (id, user_id, inbox_id, thread_id, direction, status, from_address, subject, created_at)
+      select 'msg_search_' || n, ${ownerId}, ${scout.inbox}, 'thr_search', 'inbound', 'received', 'sender@example.com',
+        case when n in (1, 2) then ${needle} else 'RefXXKey' end, '2020-01-01'::timestamptz + n * interval '1 second'
+      from generate_series(1, 520) n`
+    await sql`insert into messages (id, user_id, inbox_id, thread_id, direction, status, from_address, subject)
+      values ('msg_search_other', ${ownerId}, ${ledger.inbox}, 'thr_search_other', 'inbound', 'received', 'sender@example.com', ${needle})`
+    const path = `/messages?folder=inbox&limit=1&q=${encodeURIComponent(needle.toLowerCase())}`
+    const first = await call("GET", path, undefined, scout.key)
+    expect(first.body.messages.map((m: { id: string }) => m.id)).toEqual(["msg_search_2"])
+    const second = await call("GET", `${path}&cursor=${first.body.nextCursor}`, undefined, scout.key)
+    expect(second.body.messages.map((m: { id: string }) => m.id)).toEqual(["msg_search_1"])
+    expect(second.body.nextCursor).toBeNull()
+
+    await sql`update messages set created_at = now() - interval '2 seconds' where id in ('msg_search_1', 'msg_search_2')`
+    await sql`update messages set subject = ${needle}, created_at = now() where id = 'msg_search_3'`
+    const updated = await call("GET", path, undefined, scout.key)
+    expect(updated.body.messages.map((m: { id: string }) => m.id)).toEqual(["msg_search_3"])
+  })
+
+  it("rejects unknown folder names", async () => {
+    expect((await call("GET", "/messages?folder=constructor", undefined, scout.key)).status).toBe(422)
+  })
+
+  it("pages threads by their most recent activity", async () => {
+    const send = (subject: string) => call("POST", "/messages", { from: ledger.address, to: "someone@example.com", subject, text: subject }, ledger.key)
+    const older = await send("Thread created first")
+    const newer = await send("Thread created second")
+    await call("POST", `/messages/${older.body.id}/reply`, { text: "New activity" }, ledger.key)
+    const firstPage = await call("GET", "/threads?limit=1", undefined, ledger.key)
+    expect(firstPage.body.threads[0].id).toBe(older.body.threadId)
+    const secondPage = await call("GET", `/threads?limit=1&cursor=${firstPage.body.nextCursor}`, undefined, ledger.key)
+    expect(secondPage.body.threads[0].id).toBe(newer.body.threadId)
+  })
 })
 
 describe("duplicate inbound deliveries", () => {
   it("stores a redelivered message once", async () => {
     const raw = await compose(scout.address, { subject: "Delivered twice" })
-    const first = await mail((m) => m.ingestRaw(raw, [scout.address], {}))
-    const second = await mail((m) => m.ingestRaw(raw, [scout.address], {}))
+    const first = await mailService.ingestRaw(raw, [scout.address], {})
+    const second = await mailService.ingestRaw(raw, [scout.address], {})
     expect(first.delivered).toBe(1)
     expect(second.delivered).toBe(1)
     const [row] = await sql<{ n: number }[]>`select count(*)::int as n from messages where subject = 'Delivered twice'`
     expect(row!.n).toBe(1)
+  })
+
+  it("counts concurrent retries of one Message-ID once per inbox", async () => {
+    const raw = await compose(scout.address, { subject: "Concurrent inbound retries" })
+    const results = await Promise.all(Array.from({ length: 8 }, () => mailService.ingestRaw(raw, [scout.address, ledger.address])))
+    expect(results.every((r) => r.delivered === 2)).toBe(true)
+    const copies = await sql`select inbox_id from messages where subject = 'Concurrent inbound retries'`
+    expect(copies.map((m) => m.inbox_id).sort()).toEqual([scout.inbox, ledger.inbox].sort())
+    const threads = await sql`select message_count from threads where subject = 'Concurrent inbound retries'`
+    expect(threads.map((r) => r.message_count)).toEqual([1, 1])
+  })
+
+  it("admits only one concurrent delivery into the last remaining quota slot across inboxes", async () => {
+    const day = new Date().toISOString().slice(0, 10)
+    const [before] = await sql`select received, dropped from usage_daily where user_id = ${ownerId} and day = ${day}`
+    await sql`update usage_daily set received = 99999 where user_id = ${ownerId} and day = ${day}`
+    try {
+      const results = await Promise.all(Array.from({ length: 8 }, (_, i) => ingest(i % 2 ? scout.address : ledger.address, { subject: "Receive quota race" })))
+      expect(results.reduce((sum, r) => sum + r.delivered, 0)).toBe(1)
+      const [after] = await sql`select received, dropped from usage_daily where user_id = ${ownerId} and day = ${day}`
+      expect(after).toMatchObject({ received: 100000, dropped: before!.dropped + 7 })
+    } finally {
+      await sql`update usage_daily set received = ${before!.received}, dropped = ${before!.dropped} where user_id = ${ownerId} and day = ${day}`
+    }
+  })
+
+  it("closes a capped inbox on the last accepted message under concurrent delivery", async () => {
+    const temp = await call("POST", "/inboxes", { expiresIn: 3600, maxMessages: 1 }, scout.key)
+    expect(temp.status).toBe(200)
+    const results = await Promise.all(Array.from({ length: 8 }, () => ingest(temp.body.address)))
+    expect(results.reduce((sum, r) => sum + r.delivered, 0)).toBe(1)
+    const [box] = await sql`select status, message_count from inboxes where id = ${temp.body.id}`
+    expect(box).toMatchObject({ status: "closed", message_count: 1 })
+  })
+})
+
+describe("concurrent changes to a thread", () => {
+  const blockedRequest = () => until(async () => (await sql`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and cardinality(pg_blocking_pids(pid)) > 0`).length > 0)
+
+  it("returns read when another request marked the message while this request waited", async () => {
+    await ingest(scout.address, { subject: "Read race" })
+    const [message] = await sql`select id from messages where subject = 'Read race'`
+    let read!: ReturnType<typeof call>
+    await sql.begin(async (tx) => {
+      await tx`update messages set is_read = true where id = ${message!.id}`
+      read = call("GET", `/messages/${message!.id}?markRead=true`, undefined, scout.key)
+      expect(await blockedRequest()).toBe(true)
+    })
+    expect((await read).body.isRead).toBe(true)
+  })
+
+  it("requires fresh authorization and recipient checks after a concurrent draft edit", async () => {
+    const draft = await call("POST", "/drafts", { from: scout.address, to: "before@example.com", text: "Draft race" }, scout.key)
+    let send!: ReturnType<typeof call>
+    await sql.begin(async (tx) => {
+      await tx`update messages set inbox_id = ${ledger.inbox}, from_address = ${ledger.address}, "to" = '[{"address":"after@example.com"}]' where id = ${draft.body.id}`
+      await tx`update threads set inbox_id = ${ledger.inbox} where id = ${draft.body.threadId}`
+      send = call("POST", `/drafts/${draft.body.id}/send`, {}, scout.key)
+      expect(await blockedRequest()).toBe(true)
+    })
+    expect((await send).status).toBe(409)
+    expect((await call("GET", `/messages/${draft.body.id}`, undefined, scout.key)).status).toBe(404)
+    const saved = await call("GET", `/messages/${draft.body.id}`, undefined, ledger.key)
+    expect(saved.body).toMatchObject({ status: "draft", to: [{ address: "after@example.com" }] })
+  })
+
+  it("preserves a concurrent reply when deleting the former last message", async () => {
+    await ingest(scout.address, { subject: "Delete with pending reply" })
+    const [original] = await sql`select id, thread_id from messages where subject = 'Delete with pending reply'`
+    let deletion!: ReturnType<typeof call>
+    await sql.begin(async (tx) => {
+      await tx`insert into messages (id, user_id, inbox_id, thread_id, direction, status, from_address, snippet)
+        values ('msg_concurrent_reply', ${ownerId}, ${scout.inbox}, ${original!.thread_id}, 'inbound', 'received', 'reply@example.com', 'reply')`
+      deletion = call("DELETE", `/messages/${original!.id}`, undefined, scout.key)
+      expect(await blockedRequest()).toBe(true)
+    })
+    expect((await deletion).status).toBeLessThan(300)
+    const thread = await call("GET", `/threads/${original!.thread_id}`, undefined, scout.key)
+    expect(thread.body).toMatchObject({ messageCount: 1, unreadCount: 1, snippet: "reply", messages: [{ id: "msg_concurrent_reply" }] })
+    await call("DELETE", "/messages/msg_concurrent_reply", undefined, scout.key)
+    expect((await call("GET", `/threads/${original!.thread_id}`, undefined, scout.key)).status).toBe(404)
   })
 })
 
@@ -213,11 +323,11 @@ describe("pausing is a human's decision", () => {
     expect(scheduled.body.status).toBe("scheduled")
     await sql`update messages set send_at = now() - interval '1 second' where id = ${scheduled.body.id}`
     await call("PATCH", `/agents/${ledger.id}`, { status: "paused" })
-    expect(await mail((m) => m.processScheduled)).toBe(0)
+    expect(await mailService.processScheduled()).toBe(0)
     expect((await call("GET", `/messages/${scheduled.body.id}`)).body.status).toBe("scheduled")
 
     await call("PATCH", `/agents/${ledger.id}`, { status: "active" })
-    expect(await mail((m) => m.processScheduled)).toBe(1)
+    expect(await mailService.processScheduled()).toBe(1)
     expect((await call("GET", `/messages/${scheduled.body.id}`)).body.status).toBe("sent")
   })
 })
@@ -231,7 +341,7 @@ describe("interrupted sends", () => {
     await sql`update messages set status = 'sending', sending_at = now() - interval '20 minutes' where id = ${b.body.id}`
     await sql`update messages set status = 'sending', sending_at = now() where id = ${fresh.body.id}`
 
-    expect(await mail((m) => m.recoverInterrupted)).toBe(2)
+    expect(await mailService.recoverInterrupted()).toBe(2)
     const early = await call("GET", `/messages/${a.body.id}`, undefined, scout.key)
     const late = await call("GET", `/messages/${b.body.id}`, undefined, scout.key)
     expect(early.body.status).toBe("failed")
@@ -247,17 +357,30 @@ describe("delivery events arriving out of order", () => {
     const sent = await call("POST", "/messages", { from: scout.address, to: ["a@example.com", "b@example.com"], subject: "Two people", text: "x" }, scout.key)
     const [row] = await sql<{ provider_message_id: string }[]>`select provider_message_id from messages where id = ${sent.body.id}`
     const id = row!.provider_message_id
-    await mail((m) => m.applyDeliveryEvent(id, "bounced", "Permanent/General: a@example.com"))
-    await mail((m) => m.applyDeliveryEvent(id, "delivered", null))
+    await mailService.applyDeliveryEvent(id, "bounced", "Permanent/General: a@example.com")
+    await mailService.applyDeliveryEvent(id, "delivered", null)
     const after = await call("GET", `/messages/${sent.body.id}`, undefined, scout.key)
     expect(after.body.status).toBe("bounced")
-    await mail((m) => m.applyDeliveryEvent(id, "complained", "abuse"))
+    await mailService.applyDeliveryEvent(id, "complained", "abuse")
     expect((await call("GET", `/messages/${sent.body.id}`, undefined, scout.key)).body.status).toBe("complained")
   })
 })
 
 describe("limits on what a message can carry", () => {
   const base = () => ({ from: scout.address, to: "someone@example.com", subject: "Limits", text: "x" })
+
+  it("cleans up completed uploads when another attachment fails", async () => {
+    const { storage } = await import("~/server/services/Storage")
+    const { agentsService } = await import("~/server/services/Agents")
+    const principal = await agentsService.authenticate(scout.key)
+    const put = vi.spyOn(storage, "put").mockRejectedValueOnce(new Error("upload failed")).mockResolvedValueOnce("stored-file")
+    const remove = vi.spyOn(storage, "remove").mockResolvedValue(undefined)
+    try {
+      const file = { filename: "example.txt", content: Buffer.from("hello").toString("base64") }
+      await expect(mailService.createDraft(principal!, { ...base(), attachments: [file, file] })).rejects.toThrow("upload failed")
+      expect(remove).toHaveBeenCalledWith(["stored-file"])
+    } finally { put.mockRestore(); remove.mockRestore() }
+  })
 
   it("rejects headers that would misrepresent the message", async () => {
     for (const headers of [{ Sender: "ceo@bank.com" }, { Bcc: "hidden@example.com" }, { "X-Ok": "line\r\nBcc: sneaky@example.com" }, { "Bad Name": "x" }]) {

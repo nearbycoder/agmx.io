@@ -17,7 +17,7 @@ export default defineConfig({
   plugins: [
     tailwindcss(),
     tanstackStart({ router: { routeFileIgnorePattern: "\\.(test|spec)\\." } }),
-    nitro({ preset: "node-server" }),
+    nitro({ preset: "node-server", plugins: ["./src/server/nitro-plugin.ts"] }),
     viteReact()
   ]
 })

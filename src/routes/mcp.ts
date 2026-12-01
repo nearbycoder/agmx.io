@@ -10,7 +10,7 @@ export const Route = createFileRoute("/mcp")({
       DELETE: () => new Response(null, { status: 204, headers: cors }),
       GET: () => Response.json({ message: "AGMX MCP endpoint. POST JSON-RPC here with Authorization: Bearer agmx_…" }, { status: 405, headers: { ...cors, allow: "POST" } }),
       POST: async ({ request }) => {
-        const [{ agentsService }, { handleRpcAsync }, limits] = await Promise.all([import("~/server/services/Agents"), import("~/server/mcp"), import("~/server/rate-limit")])
+        const [{ agentsService }, { handleRpc }, limits] = await Promise.all([import("~/server/services/Agents"), import("~/server/mcp"), import("~/server/rate-limit")])
         const blocked = limits.badAuthLockout(request, cors) ?? limits.checkRequest(request, { headers: cors })
         if (blocked) return blocked
         const key = (request.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim() || request.headers.get("x-api-key")?.trim() || new URL(request.url).searchParams.get("key") || ""
@@ -27,7 +27,7 @@ export const Route = createFileRoute("/mcp")({
             out.push({ jsonrpc: "2.0", id: typeof m === "object" && m !== null && "id" in m ? ((m as { id?: unknown }).id ?? null) : null, error: { code: -32600, message: "Invalid JSON-RPC object." } })
             continue
           }
-          const r = await handleRpcAsync(principal, m as Parameters<typeof handleRpcAsync>[1])
+          const r = await handleRpc(principal, m as Parameters<typeof handleRpc>[1])
           if (r !== null) out.push(r)
         }
         return out.length ? Response.json(batch ? out : out[0], { headers: cors }) : new Response(null, { status: 202, headers: cors })

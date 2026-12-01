@@ -33,19 +33,24 @@ const attempt = async (del: WebhookDeliveryRow) => {
   await d.update(webhookDeliveries).set({ status: attempts >= 8 || del.event === "webhook.test" ? "failed" : "pending", attempts, responseStatus: res?.status ?? null, lastError: (res ? `HTTP ${res.status}: ${res.text}` : err).slice(0, 500), nextAttemptAt: new Date(now.getTime() + Math.min(30 * 2 ** (attempts - 1), 21_600) * 1000) }).where(eq(webhookDeliveries.id, del.id))
 }
 
+/** A delivery to queue. Insert it alongside the change it reports so both commit, or neither does. */
+export const webhookRow = (agentId: string, userId: string, event: WebhookEvent, url: string, data: unknown) => {
+  const id = newId("evt")
+  return { id, userId, agentId, event, url, payload: { id, type: event, createdAt: new Date().toISOString(), agentId, data } }
+}
+
 export const webhooksService = {
   async enqueue(agentId: string, event: WebhookEvent, data: unknown, urlOverride?: string, known?: { url: string | null; userId: string }) {
     if (known && !urlOverride && !known.url) return
     const row = known ?? (await currentDb().select({ url: agents.webhookUrl, userId: agents.userId }).from(agents).where(eq(agents.id, agentId)).limit(1))[0]
     const url = urlOverride ?? row?.url; if (!row || !url) return
-    const id = newId("evt")
-    await currentDb().insert(webhookDeliveries).values({ id, userId: row.userId, agentId, event, url, payload: { id, type: event, createdAt: new Date().toISOString(), agentId, data } })
+    await currentDb().insert(webhookDeliveries).values(webhookRow(agentId, row.userId, event, url, data))
   },
   async test(p: D.Principal, agentId: string): Promise<D.WebhookDeliveryT> {
     const a = await agentsService.requireAgent(p, agentId); if (!a.webhookUrl) inv("Set a webhook URL on this agent first.", "webhookUrl")
-    const id = newId("evt"), [row] = await currentDb().insert(webhookDeliveries).values({ id, userId: a.userId, agentId, event: "webhook.test", url: a.webhookUrl!, payload: { id, type: "webhook.test", createdAt: new Date().toISOString(), agentId, data: { message: "Hello from AGMX!" } } }).returning()
+    const [row] = await currentDb().insert(webhookDeliveries).values(webhookRow(agentId, a.userId, "webhook.test", a.webhookUrl!, { message: "Hello from AGMX!" })).returning()
     await attempt(row!)
-    return toWebhookDelivery((await currentDb().select().from(webhookDeliveries).where(eq(webhookDeliveries.id, id)))[0]!)
+    return toWebhookDelivery((await currentDb().select().from(webhookDeliveries).where(eq(webhookDeliveries.id, row!.id)))[0]!)
   },
   async list(p: D.Principal, agentId: string) { await agentsService.requireAgent(p, agentId); return (await currentDb().select().from(webhookDeliveries).where(eq(webhookDeliveries.agentId, agentId)).orderBy(desc(webhookDeliveries.createdAt)).limit(50)).map(toWebhookDelivery) },
   async processDue() {

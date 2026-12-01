@@ -1,22 +1,15 @@
-import { eq } from "drizzle-orm"
 import { buildOpenApiSpec } from "~/shared/api/Api"
 import type { Principal } from "~/shared/api/domain"
 import { ApiErrorBase, InvalidRequest, Unauthorized } from "~/shared/api/errors"
 import { auth } from "../auth"
-import { agents as agentsTable } from "../db/schema"
 import { clientIpFromHeaders } from "../rate-limit"
-import { ensureWorkersStarted } from "../runtime"
 import { accountService as acc, domainsService as dom, signupsService as sgn } from "../services/Account"
 import { agentsService as agt } from "../services/Agents"
-import { currentDb, requireAccount } from "../services/Db"
+import { requireAccount } from "../services/Db"
 import { mailService as mail } from "../services/Mail"
 import { REPUTATION, reputationService as rep } from "../services/Reputation"
 import { contentDisposition, storage } from "../services/Storage"
 import { webhooksService as wh } from "../services/Webhooks"
-import { installProcessAlerts } from "../system-mail"
-
-installProcessAlerts()
-ensureWorkersStarted()
 
 const JH = { "content-type": "application/json" }, HEALTH = '{"ok":true,"version":"1.0.0"}', OK = '{"ok":true}'
 let oaBuf: Buffer | null = null
@@ -37,9 +30,10 @@ export const authenticateRequest = async (req: Request): Promise<Principal> => {
   if (raw) { const p = await agt.authenticate(raw); if (!p) throw new Unauthorized({ message: "Invalid or revoked API key." }); return p }
   return (await sessionPrincipal(req.headers)) ?? (() => { throw new Unauthorized({ message: "Not authenticated." }) })()
 }
-const repView = async (id: string) => {
-  const [s, [r]] = await Promise.all([rep.stats(id), currentDb().select({ at: agentsTable.sendingPausedAt, reason: agentsTable.sendingPausedReason }).from(agentsTable).where(eq(agentsTable.id, id))])
-  return { ...s, since: s.since.toISOString(), sendingPaused: r?.at ? { at: r.at.toISOString(), reason: r.reason } : null, thresholds: REPUTATION }
+const repView = async (p: Principal, id: string) => {
+  const agent = await agt.requireAgent(p, id), s = await rep.stats(agent)
+  const sendingPaused = agent.sendingPausedAt ? { at: agent.sendingPausedAt.toISOString(), reason: agent.sendingPausedReason } : null
+  return { ...s, since: s.since.toISOString(), sendingPaused, thresholds: REPUTATION }
 }
 
 const dispatch = async (req: Request): Promise<Response> => {
@@ -69,9 +63,9 @@ const dispatch = async (req: Request): Promise<Response> => {
     case "POST:agents:3:webhook-secret": return j(await agt.rotateWebhookSecret(p, r1!))
     case "POST:agents:3:webhook-test": return j(await wh.test(p, r1!))
     case "GET:agents:3:webhook-deliveries": return j(await wh.list(p, r1!))
-    case "GET:agents:3:reputation": await agt.get(p, r1!); return j(await repView(r1!))
-    case "POST:agents:4:sending:pause": await agt.get(p, r1!); await rep.pause(r1!, (await b()).reason?.trim() || `Paused by ${p.kind === "agent_key" ? "agent" : p.email || "human"}.`, "human"); return j(await repView(r1!))
-    case "POST:agents:4:sending:resume": await agt.get(p, r1!); requireAccount(p, "resume sending"); await rep.resume(r1!); return j(await repView(r1!))
+    case "GET:agents:3:reputation": return j(await repView(p, r1!))
+    case "POST:agents:4:sending:pause": await agt.requireAgent(p, r1!); await rep.pause(r1!, (await b()).reason?.trim() || `Paused by ${p.kind === "agent_key" ? "agent" : p.email || "human"}.`, "human"); return j(await repView(p, r1!))
+    case "POST:agents:4:sending:resume": await agt.requireAgent(p, r1!); requireAccount(p, "resume sending"); await rep.resume(r1!); return j(await repView(p, r1!))
     case "GET:inboxes:1": return j(await agt.listInboxes(p, q("agentId")))
     case "POST:inboxes:1": return j(await agt.createInbox(p, await b()))
     case "GET:inboxes:2": return j(await agt.getInbox(p, r1!))
@@ -127,4 +121,3 @@ export const handleApiRequest = async (req: Request): Promise<Response> => {
   try { return await dispatch(req) }
   catch (e) { if (e instanceof ApiErrorBase) return j(e.toJSON(), e.status); console.error("Unhandled API error:", e); return j({ _tag: "InternalError", message: "Internal server error." }, 500) }
 }
-export const apiHandler = { handler: handleApiRequest }

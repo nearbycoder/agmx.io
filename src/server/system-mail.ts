@@ -66,7 +66,7 @@ export const mailTransport = {
 export const sendSystemEmail = async (i: { to: string; subject: string; text: string; html: string }) => {
   if (mailTransport.name === "log") { console.info(`[sys-mail] to=${i.to} subj=${i.subject}\n${i.text}`); return }
   const from = parseAddress(env.systemFrom) ?? { name: "AGMX", address: `no-reply@${env.mailDomain}` }
-  const raw = await composeMime({ from, to: [{ name: null, address: i.to }], cc: [], bcc: [], replyTo: [], subject: i.subject, text: i.text, html: i.html, messageId: `<${newId("sys").replace("sys_", "")}@${env.mailDomain}>`, attachments: [] })
+  const raw = composeMime({ from, to: [{ name: null, address: i.to }], cc: [], bcc: [], replyTo: [], subject: i.subject, text: i.text, html: i.html, messageId: `<${newId("sys").replace("sys_", "")}@${env.mailDomain}>`, attachments: [] })
   await mailTransport.send({ from: env.systemFrom, recipients: [i.to], raw })
 }
 

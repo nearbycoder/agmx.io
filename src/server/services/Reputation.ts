@@ -1,5 +1,5 @@
-import { and, eq, gte, inArray, isNotNull, sql } from "drizzle-orm"
-import { agents, inboxes, messages, user } from "../db/schema"
+import { and, eq, sql } from "drizzle-orm"
+import { agents, user, type AgentRow } from "../db/schema"
 import { env } from "../env"
 import { buttonEmail, sendSystemEmail } from "../system-mail"
 import { currentDb } from "./Db"
@@ -19,17 +19,25 @@ export const pauseReason = (s: Pick<ReputationStats, "sent" | "bounced" | "compl
 }
 
 export const reputationService = {
-  async stats(agentId: string): Promise<ReputationStats> {
-    const d = currentDb(), [a] = await d.select({ since: agents.reputationSince }).from(agents).where(eq(agents.id, agentId))
-    const win = new Date(Date.now() - REPUTATION.windowDays * 86_400_000), since = a?.since && a.since > win ? a.since : win
-    const [r] = await d.select({
-      sent: sql<number>`count(*)::int`,
-      bounced: sql<number>`count(*) filter (where ${messages.status} = 'bounced' and ${messages.error} like 'Permanent/%')::int`,
-      complained: sql<number>`count(*) filter (where ${messages.status} = 'complained')::int`
-    }).from(messages).innerJoin(inboxes, eq(inboxes.id, messages.inboxId)).where(and(
-      eq(inboxes.agentId, agentId), eq(messages.direction, "outbound"), isNotNull(messages.providerMessageId),
-      inArray(messages.status, ["sent", "delivered", "bounced", "complained"]), gte(messages.createdAt, since)
-    ))
+  async stats(agent: Pick<AgentRow, "id" | "reputationSince">): Promise<ReputationStats> {
+    const win = new Date(Date.now() - REPUTATION.windowDays * 86_400_000), since = agent.reputationSince && agent.reputationSince > win ? agent.reputationSince : win
+    // The index covers delivery counts. Only bounced messages need their error text checked.
+    const inWindow = sql`m.inbox_id = i.id and m.direction = 'outbound'
+      and m.provider_message_id is not null and m.created_at >= ${since.toISOString()}::timestamptz`
+    const [r] = await currentDb().execute<{ sent: number; bounced: number; complained: number }>(sql`
+      select sum(deliveries.sent)::int as sent, sum(hard.bounced)::int as bounced,
+             sum(deliveries.complained)::int as complained
+      from inboxes i
+      cross join lateral (
+        select count(*) as sent, count(*) filter (where m.status = 'complained') as complained
+        from messages m where ${inWindow} and m.status in ('sent', 'delivered', 'bounced', 'complained')
+      ) deliveries
+      cross join lateral (
+        select count(*) as bounced from messages m
+        where ${inWindow} and m.status = 'bounced' and m.error like 'Permanent/%'
+      ) hard
+      where i.agent_id = ${agent.id}
+    `)
     const sent = r?.sent ?? 0, bounced = r?.bounced ?? 0, complained = r?.complained ?? 0
     return { since, sent, bounced, complained, bounceRate: sent ? bounced / sent : 0, complaintRate: sent ? complained / sent : 0 }
   },
@@ -44,9 +52,9 @@ export const reputationService = {
     }
   },
   async evaluate(agentId: string) {
-    const [a] = await currentDb().select({ pausedAt: agents.sendingPausedAt }).from(agents).where(eq(agents.id, agentId))
+    const [a] = await currentDb().select({ id: agents.id, pausedAt: agents.sendingPausedAt, reputationSince: agents.reputationSince }).from(agents).where(eq(agents.id, agentId))
     if (!a || a.pausedAt) return { paused: Boolean(a?.pausedAt) }
-    const reason = pauseReason(await reputationService.stats(agentId))
+    const reason = pauseReason(await reputationService.stats(a))
     if (!reason) return { paused: false }
     await reputationService.pause(agentId, reason, "system"); return { paused: true }
   },

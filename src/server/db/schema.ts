@@ -39,7 +39,7 @@ export const inboxes = pgTable("inboxes", {
 export const threads = pgTable("threads", {
   id: pk(), userId: uid(), inboxId: tn("inbox_id").references(() => inboxes.id, cas), subject: td("subject", ""), snippet: td("snippet", ""),
   participants: jb<Address[]>("participants", []), messageCount: intD("message_count"), unreadCount: intD("unread_count"), lastMessageAt: ts3("last_message_at"), createdAt: cAt()
-}, (t) => [index("threads_inbox_last_idx").on(t.inboxId, t.lastMessageAt), index("threads_user_last_idx").on(t.userId, t.lastMessageAt)])
+}, (t) => [index("threads_inbox_last_idx").on(t.inboxId, t.lastMessageAt), index("threads_user_last_idx").on(t.userId, t.lastMessageAt), index("threads_user_active_idx").on(t.userId, t.lastMessageAt.desc().nullsFirst(), t.id.desc().nullsFirst()).where(sql`${t.messageCount} > 0`)])
 
 export const messages = pgTable("messages", {
   id: pk(), userId: uid(), inboxId: tn("inbox_id").references(() => inboxes.id, cas), threadId: tn("thread_id").references(() => threads.id, cas),
@@ -47,12 +47,35 @@ export const messages = pgTable("messages", {
   references: jb<string[]>("references", []), fromAddress: tn("from_address"), fromName: text("from_name"),
   to: jb<Address[]>("to", []), cc: jb<Address[]>("cc", []), bcc: jb<Address[]>("bcc", []), replyTo: jb<Address[]>("reply_to", []),
   subject: td("subject", ""), text: text("text"), html: text("html"), snippet: td("snippet", ""), headers: jb<Record<string, string>>("headers", {}),
-  extracted: jb<Extracted>("extracted", { codes: [], links: [] }), security: jsonb("security").$type<Security>(), safeText: text("safe_text"), searchText: td("search_text", ""),
+  extracted: jb<Extracted>("extracted", { codes: [], links: [] }), security: jsonb("security").$type<Security>(), safeText: text("safe_text"),
   attachmentCount: intD("attachment_count"), idempotencyKey: text("idempotency_key"), sendAt: ts("send_at"), sendingAt: ts("sending_at"),
   heldReason: text("held_reason"), decidedBy: text("decided_by"), decidedAt: ts("decided_at"), verdicts: jb<Verdicts>("verdicts", {}), labels: jb<string[]>("labels", []),
   isRead: bn("is_read"), isStarred: bn("is_starred"), isArchived: bn("is_archived"), isSpam: bn("is_spam"),
   providerMessageId: text("provider_message_id"), error: text("error"), sizeBytes: intD("size_bytes"), createdAt: ts3("created_at")
-}, (t) => [index("messages_inbox_created_idx").on(t.inboxId, t.createdAt), index("messages_thread_idx").on(t.threadId, t.createdAt), index("messages_user_created_idx").on(t.userId, t.createdAt), index("messages_rfc_idx").on(t.rfcMessageId), index("messages_alt_idx").on(t.altMessageId), index("messages_provider_idx").on(t.providerMessageId), uniqueIndex("messages_idempotency_idx").on(t.userId, t.idempotencyKey), index("messages_status_send_at_idx").on(t.status, t.sendAt)])
+}, (t) => {
+  // Newest first, the order every list reads in. The partial ones hold only the few rows their filter matches.
+  const newest = (name: string, lead: typeof t.userId) => index(name).on(lead, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst())
+  return [
+    newest("messages_user_created_id_idx", t.userId), newest("messages_inbox_created_id_idx", t.inboxId), index("messages_thread_idx").on(t.threadId, t.createdAt),
+    newest("messages_user_unread_idx", t.userId).where(sql`not ${t.isRead}`), newest("messages_inbox_unread_idx", t.inboxId).where(sql`not ${t.isRead}`),
+    newest("messages_user_starred_idx", t.userId).where(sql`${t.isStarred}`), newest("messages_user_archived_idx", t.userId).where(sql`${t.isArchived}`), newest("messages_user_spam_idx", t.userId).where(sql`${t.isSpam}`),
+    newest("messages_user_unsent_idx", t.userId).where(sql`${t.status} in ('draft', 'scheduled', 'pending_approval', 'rejected')`),
+    index("messages_inbox_rfc_idx").on(t.inboxId, t.rfcMessageId).where(sql`${t.rfcMessageId} is not null`), index("messages_inbox_alt_idx").on(t.inboxId, t.altMessageId).where(sql`${t.altMessageId} is not null`),
+    index("messages_provider_idx").on(t.providerMessageId).where(sql`${t.providerMessageId} is not null`), index("messages_inbox_from_in_idx").on(t.inboxId, t.fromAddress).where(sql`${t.direction} = 'inbound'`),
+    index("messages_reputation_idx").on(t.inboxId, t.status, t.createdAt).where(sql`${t.direction} = 'outbound' and ${t.providerMessageId} is not null`),
+    uniqueIndex("messages_idempotency_idx").on(t.userId, t.idempotencyKey).where(sql`${t.idempotencyKey} is not null`),
+    index("messages_scheduled_idx").on(t.sendAt).where(sql`${t.status} = 'scheduled'`), index("messages_sending_idx").on(t.id).where(sql`${t.status} = 'sending'`),
+    index("messages_recipients_idx").using("gin", t.inboxId, sql`("to" || "cc" || "bcc") jsonb_path_ops`).where(sql`${t.direction} = 'outbound'`)
+  ]
+})
+/** Lower-cased searchable text per message, kept by a trigger. Apart from messages so status and flag updates never touch the trigram index. */
+export const messageSearch = pgTable("message_search", {
+  messageId: text("message_id").primaryKey().references(() => messages.id, cas),
+  userId: tn("user_id"), createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull(), searchText: tn("search_text")
+}, (t) => [
+  index("message_search_user_created_idx").on(t.userId, t.createdAt.desc().nullsFirst(), t.messageId.desc().nullsFirst()),
+  index("message_search_trgm_idx").using("gin", t.userId, t.searchText.op("gin_trgm_ops"))
+])
 
 export const attachments = pgTable("attachments", {
   id: pk(), userId: uid(), messageId: tn("message_id").references(() => messages.id, cas), filename: tn("filename"), contentType: tn("content_type"),
@@ -61,7 +84,7 @@ export const attachments = pgTable("attachments", {
 
 export const apiKeys = pgTable("api_keys", { id: pk(), userId: uid(), agentId: text("agent_id").references(() => agents.id, cas), name: tn("name"), prefix: tn("prefix"), keyHash: tn("key_hash").unique(), lastUsedAt: ts("last_used_at"), revokedAt: ts("revoked_at"), createdAt: cAt() }, (t) => [index("api_keys_user_idx").on(t.userId)])
 export const usageDaily = pgTable("usage_daily", { userId: uid(), day: date("day", { mode: "string" }).notNull(), sent: intD("sent"), received: intD("received"), dropped: intD("dropped") }, (t) => [primaryKey({ columns: [t.userId, t.day] })])
-export const webhookDeliveries = pgTable("webhook_deliveries", { id: pk(), userId: uid(), agentId: tn("agent_id").references(() => agents.id, cas), event: tn("event"), url: tn("url"), payload: jsonb("payload").$type<unknown>().notNull(), status: text("status").$type<"pending" | "success" | "failed">().notNull().default("pending"), attempts: intD("attempts"), responseStatus: integer("response_status"), lastError: text("last_error"), nextAttemptAt: ts("next_attempt_at").notNull().defaultNow(), deliveredAt: ts("delivered_at"), createdAt: cAt() }, (t) => [index("webhook_deliveries_agent_idx").on(t.agentId, t.createdAt), index("webhook_deliveries_due_idx").on(t.status, t.nextAttemptAt)])
+export const webhookDeliveries = pgTable("webhook_deliveries", { id: pk(), userId: uid(), agentId: tn("agent_id").references(() => agents.id, cas), event: tn("event"), url: tn("url"), payload: jsonb("payload").$type<unknown>().notNull(), status: text("status").$type<"pending" | "success" | "failed">().notNull().default("pending"), attempts: intD("attempts"), responseStatus: integer("response_status"), lastError: text("last_error"), nextAttemptAt: ts("next_attempt_at").notNull().defaultNow(), deliveredAt: ts("delivered_at"), createdAt: cAt() }, (t) => [index("webhook_deliveries_agent_idx").on(t.agentId, t.createdAt), index("webhook_deliveries_due_idx").on(t.nextAttemptAt).where(sql`${t.status} = 'pending'`)])
 export const agentSignups = pgTable("agent_signups", { id: pk(), userCode: tn("user_code").unique(), pollTokenHash: tn("poll_token_hash").unique(), agentName: tn("agent_name"), description: text("description"), requestedUsername: text("requested_username"), ownerEmail: text("owner_email"), status: text("status").$type<"pending" | "approved" | "denied" | "completed">().notNull().default("pending"), userId: text("user_id").references(() => user.id, cas), agentId: text("agent_id").references(() => agents.id, { onDelete: "set null" }), inboxId: text("inbox_id").references(() => inboxes.id, { onDelete: "set null" }), clientIp: text("client_ip"), userAgent: text("user_agent"), expiresAt: ts("expires_at").notNull(), decidedAt: ts("decided_at"), createdAt: cAt() }, (t) => [index("agent_signups_status_idx").on(t.status, t.createdAt)])
 export const suppressions = pgTable("suppressions", { id: pk(), address: tn("address"), reason: text("reason").$type<"bounce" | "complaint" | "manual">().notNull(), detail: text("detail"), createdAt: cAt() }, (t) => [uniqueIndex("suppressions_address_idx").on(sql`lower(${t.address})`)])
 export const storageDeletions = pgTable("storage_deletions", { key: text("key").primaryKey(), createdAt: cAt() })

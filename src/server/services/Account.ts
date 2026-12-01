@@ -7,7 +7,7 @@ import { agentSignups, agents, apiKeys, attachments, domains, inboxRules, inboxe
 import { env } from "../env"
 import { mailTransport } from "../system-mail"
 import { agentsService } from "./Agents"
-import { conf, currentDb as db, forb, inv, iso, newId, nf, randomToken, requireAccount, requireAdmin, safeEqual, sha256, sqlClient, thunk, toDomain, toInbox, userCode, useUnique, withTransaction } from "./Db"
+import { conf, currentDb as db, forb, inv, iso, newId, nf, randomToken, requireAccount, requireAdmin, safeEqual, sha256, sqlClient, toDomain, toInbox, userCode, useUnique, withTransaction } from "./Db"
 import { quotaService, utcDay, utcMonthStart } from "./Quota"
 import { storage } from "./Storage"
 
@@ -60,13 +60,13 @@ export const accountService = {
   },
   async exportData(p: D.Principal) {
     requireAccount(p, "export account data"); const uid = p.userId, d = db()
-    const { webhookSecret: _s, ...aC } = getTableColumns(agents), { keyHash: _h, ...kC } = getTableColumns(apiKeys), { content: _c, storageKey: _k, ...atC } = getTableColumns(attachments), { searchText: _st, ...mC } = getTableColumns(messages)
+    const { webhookSecret: _s, ...aC } = getTableColumns(agents), { keyHash: _h, ...kC } = getTableColumns(apiKeys), { content: _c, storageKey: _k, ...atC } = getTableColumns(attachments)
     const [pr, ag, ib, rl, dm, ky, th, ms, at, us] = await Promise.all([
       d.select({ id: user.id, email: user.email, name: user.name, role: user.role, plan: user.plan, createdAt: user.createdAt }).from(user).where(eq(user.id, uid)),
       d.select(aC).from(agents).where(eq(agents.userId, uid)).orderBy(asc(agents.createdAt)), d.select().from(inboxes).where(eq(inboxes.userId, uid)).orderBy(asc(inboxes.createdAt)),
       d.select().from(inboxRules).where(eq(inboxRules.userId, uid)).orderBy(asc(inboxRules.inboxId), asc(inboxRules.position)), d.select().from(domains).where(eq(domains.userId, uid)).orderBy(asc(domains.createdAt)),
       d.select(kC).from(apiKeys).where(eq(apiKeys.userId, uid)).orderBy(asc(apiKeys.createdAt)), d.select().from(threads).where(eq(threads.userId, uid)).orderBy(asc(threads.createdAt)),
-      d.select(mC).from(messages).where(eq(messages.userId, uid)).orderBy(asc(messages.createdAt)), d.select(atC).from(attachments).where(eq(attachments.userId, uid)).orderBy(asc(attachments.createdAt)),
+      d.select().from(messages).where(eq(messages.userId, uid)).orderBy(asc(messages.createdAt)), d.select(atC).from(attachments).where(eq(attachments.userId, uid)).orderBy(asc(attachments.createdAt)),
       d.select().from(usageDaily).where(eq(usageDaily.userId, uid)).orderBy(asc(usageDaily.day))
     ])
     return { format: "agmx-export" as const, version: 1 as const, exportedAt: new Date().toISOString(), profile: pr[0] ?? { id: uid, email: p.email }, agents: ag, inboxes: ib, rules: rl, domains: dm, apiKeys: ky, threads: th, messages: ms, attachments: at, usage: us }
@@ -171,7 +171,8 @@ export const signupsService = {
   async deny(p: D.Principal, code: string) { const r = await reqCode(p, code, "deny agent sign-ups"); await db().update(agentSignups).set({ status: "denied", userId: p.userId, decidedAt: new Date() }).where(and(eq(agentSignups.id, r.id), eq(agentSignups.status, "pending"))) }
 }
 
-export const ensureSystemInboxesAsync = async () => {
+/** Makes sure the operator's role mailboxes (abuse@, postmaster@, ...) exist, owned by the first admin. */
+export const ensureSystemInboxes = async () => {
   if (!env.systemInboxes.length || !env.adminEmails.length) return
   const d = db(), [owner] = await d.select({ id: user.id }).from(user).where(and(eq(user.role, "admin"), inArray(sql`lower(${user.email})`, env.adminEmails))).orderBy(asc(user.createdAt)).limit(1)
   if (!owner) return
@@ -182,4 +183,3 @@ export const ensureSystemInboxesAsync = async () => {
   if (!agent) [agent] = await d.insert(agents).values({ id: newId("agt"), userId: owner.id, name: "Operator", description: "Role mailboxes.", color: "slate", webhookSecret: `whsec_${randomToken(32)}` }).returning({ id: agents.id })
   await d.insert(inboxes).values(missing.map((address) => { const localPart = address.slice(0, address.indexOf("@")); return { id: newId("inb"), userId: owner.id, agentId: agent!.id, localPart, domain, address, displayName: `${env.operatorName} ${localPart}` } })).onConflictDoNothing({ target: inboxes.address })
 }
-export const ensureSystemInboxes = (_db?: unknown) => thunk(ensureSystemInboxesAsync)

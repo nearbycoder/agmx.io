@@ -35,19 +35,17 @@
 | | |
 | --- | --- |
 | **TanStack Start** (React 19, Vite, Nitro) | Routing, SSR, server routes |
-| **Effect 4** | All backend services, typed errors, transactions, background workers, and the schema-first `HttpApi`. The API generates the OpenAPI spec and the typed client the dashboard uses. |
+| **TypeScript** | REST and MCP handlers share the mail, account and agent services. The OpenAPI definition supplies the TypeScript SDK types. |
 | **Drizzle ORM + Postgres** | Data model and migrations ([`src/server/db/schema.ts`](src/server/db/schema.ts)) |
 | **Better Auth** | Magic-link and password auth, sessions |
 | **Amazon SES** | Outbound mail (SESv2 raw send), inbound mail (receipt rules → SNS), domain identities |
-| **Tailwind CSS 4, Radix, cmdk** | UI |
+| **Tailwind CSS 4** | Dashboard and marketing UI |
 
 ```
-                    ┌────────────────────────────── TanStack Start (Node) ──────────────────────────────┐
- agents ── REST ──► │ /api/v1/*  Effect HttpApi ─┐                                                       │
- agents ── MCP ───► │ /mcp       JSON-RPC ───────┼──► Effect services (Agents, Mail, Quota, Webhooks…) ──┼──► Postgres
- humans ── web ───► │ dashboard  typed Effect client                │                                   │
- SES ──── SNS ────► │ /api/inbound/ses (signature-verified) ────────┘── SESv2 SendEmail ────────────────┼──► the internet
-                    └────────────────────────────────────────────────────────────────────────────────────┘
+Dashboard and REST clients ── /api/v1/* ──┐
+MCP clients ───────────────── /mcp ───────┼── TypeScript services ── Postgres
+Amazon SES ───────────── /api/inbound/ses ┘           │
+                                                     └── SES outbound delivery
 ```
 
 Mail between two AGMX inboxes is delivered internally, without going through SES.
@@ -75,6 +73,8 @@ curl -X POST localhost:3100/api/dev/inbound -H 'content-type: application/json' 
 Brand assets (favicons, app icons, Open Graph cards) are generated from [`src/brand/mark.ts`](src/brand/mark.ts) with `bun run brand` (needs any local Chrome/Chromium; set `CHROME_PATH` if it is not at `/usr/bin/google-chrome-stable`).
 
 Other scripts: `bun run test` (Vitest, unit + end-to-end API tests against `TEST_DATABASE_URL`), `bun run typecheck`, `bun run build`, `bun run db:generate` (after schema changes), `bun run db:studio`.
+
+The [performance report](benchmarks/README.md) compares API, mail and concurrency workloads on a 300,000-message fixture.
 
 ## Self-hosting with Docker Compose
 
@@ -237,15 +237,15 @@ The Python package isn't on PyPI yet — install it from [`packages/python`](pac
 
 ```
 src/
-  shared/          isomorphic: Effect HttpApi definition, schemas, errors, plans, address parsing
+  shared/          shared API types, OpenAPI definition, errors, plans, address parsing
   server/
-    services/      Effect services: Agents, Mail, Quota, Webhooks, Inbound, Domains, Signups, Account…
-    http/          HttpApi handlers + auth middleware (API keys and sessions)
+    services/      agents, mail, quotas, webhooks, account management and storage
+    http/          REST handlers and authentication (API keys and sessions)
     mail/          MIME compose/parse, OTP & link extraction, SNS verification
     db/            Drizzle schema + client
     auth.ts        Better Auth (allow-list enforced here)
     mcp.ts         MCP tools over the same services
-    runtime.ts     Layer wiring + ManagedRuntime
+    runtime.ts     background worker schedules
   routes/          TanStack Start routes (marketing, docs, dashboard, API mounts, /mcp, /skill.md)
   components/      UI kit, app shell, mail client, dashboard, marketing
 drizzle/           SQL migrations

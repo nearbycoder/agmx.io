@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import postgres from "postgres"
 import { drizzle } from "drizzle-orm/postgres-js"
 import { migrate } from "drizzle-orm/postgres-js/migrator"
-import { Effect } from "effect"
 
 /**
  * Account data rights: export and deletion, plus the operator's RFC 2142 role mailboxes.
@@ -48,8 +47,8 @@ beforeAll(async () => {
   await admin.end()
   sql = postgres(url, { max: 2, onnotice: () => {} })
 
-  const [{ apiHandler }, { auth }] = await Promise.all([import("~/server/http/web-handler"), import("~/server/auth")])
-  handler = (req) => apiHandler.handler(req)
+  const [{ handleApiRequest }, { auth }] = await Promise.all([import("~/server/http/web-handler"), import("~/server/auth")])
+  handler = handleApiRequest
 
   const signUp = await auth.handler(
     new Request("http://agmx.test/api/auth/sign-up/email", {
@@ -67,16 +66,15 @@ beforeAll(async () => {
   expect(me.status).toBe(200)
   userId = me.body.user.id
 
-  const [{ runtime }, { Agents }] = await Promise.all([import("~/server/runtime"), import("~/server/services/Agents")])
-  accountKey = (await runtime.runPromise(Effect.flatMap(Effect.service(Agents), (a) => a.mintKey(userId, null, "test")))).key
+  const [{ agentsService }, { mailService }] = await Promise.all([import("~/server/services/Agents"), import("~/server/services/Mail")])
+  accountKey = (await agentsService.mintKey(userId, null, "test")).key
   const created = await call("POST", "/agents", { key: accountKey, body: { name: "Scout", username: "scout", createApiKey: true } })
   expect(created.status).toBe(200)
   agentKey = created.body.apiKey
   const address = created.body.agent.inboxes[0].address as string
 
   const { composeMime } = await import("~/server/mail/compose")
-  const { Mail } = await import("~/server/services/Mail")
-  const raw = await composeMime({
+  const raw = composeMime({
     from: { name: "Sender", address: "someone@example.com" },
     to: [{ name: null, address }],
     cc: [],
@@ -88,25 +86,20 @@ beforeAll(async () => {
     messageId: `<${crypto.randomUUID()}@example.com>`,
     attachments: [{ filename: "notes.txt", contentType: "text/plain", content: Buffer.from("hello attachment") }]
   })
-  await runtime.runPromise(Effect.flatMap(Effect.service(Mail), (m) => m.ingestRaw(raw, [address], {})))
+  await mailService.ingestRaw(raw, [address], {})
 })
 
 afterAll(async () => {
   await sql?.end()
-  const { runtime } = await import("~/server/runtime")
-  await runtime.dispose()
+  const { closeDatabase } = await import("~/server/services/Db")
+  await closeDatabase()
 })
 
 describe("system inboxes", () => {
   it("creates abuse@, postmaster@ and privacy@ for the first operator, idempotently", async () => {
-    const [{ runtime }, { Db }, { ensureSystemInboxes }] = await Promise.all([
-      import("~/server/runtime"),
-      import("~/server/services/Db"),
-      import("~/server/services/Account")
-    ])
-    const run = () => runtime.runPromise(Effect.flatMap(Effect.service(Db), (db) => ensureSystemInboxes(db)))
-    await run()
-    await run()
+    const { ensureSystemInboxes } = await import("~/server/services/Account")
+    await ensureSystemInboxes()
+    await ensureSystemInboxes()
     const rows = await sql<{ address: string; name: string }[]>`
       select i.address, a.name from inboxes i join agents a on a.id = i.agent_id
       where i.user_id = ${userId} and a.name = 'Operator' order by i.address`

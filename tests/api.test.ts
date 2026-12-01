@@ -2,10 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import postgres from "postgres"
 import { drizzle } from "drizzle-orm/postgres-js"
 import { migrate } from "drizzle-orm/postgres-js/migrator"
-import { Effect } from "effect"
 
 /**
- * End-to-end tests through the real Effect HttpApi web handler and Postgres.
+ * End-to-end tests through the real API handler and Postgres.
  * Uses the agmx_test database (TEST_DATABASE_URL) with the console mail transport.
  */
 const url = process.env.DATABASE_URL!
@@ -33,18 +32,14 @@ beforeAll(async () => {
   await admin.end()
   ownerId = "usr_owner"
 
-  const [{ apiHandler }, { runtime }, { Agents }] = await Promise.all([
-    import("~/server/http/web-handler"),
-    import("~/server/runtime"),
-    import("~/server/services/Agents")
-  ])
-  handler = (req) => apiHandler.handler(req)
-  ownerKey = (await runtime.runPromise(Effect.flatMap(Effect.service(Agents), (a) => a.mintKey(ownerId, null, "test")))).key
+  const [{ handleApiRequest }, { agentsService }] = await Promise.all([import("~/server/http/web-handler"), import("~/server/services/Agents")])
+  handler = handleApiRequest
+  ownerKey = (await agentsService.mintKey(ownerId, null, "test")).key
 })
 
 afterAll(async () => {
-  const { runtime } = await import("~/server/runtime")
-  await runtime.dispose()
+  const { closeDatabase } = await import("~/server/services/Db")
+  await closeDatabase()
 })
 
 describe("auth", () => {
@@ -99,8 +94,7 @@ describe("agents, inboxes and mail", () => {
   })
 
   it("searches HTML-only email bodies via safeText and updates draft thread subjects", async () => {
-    const { runtime } = await import("~/server/runtime")
-    const { Mail } = await import("~/server/services/Mail")
+    const { mailService } = await import("~/server/services/Mail")
     const raw = Buffer.from(
       [
         "From: Billing <billing@example.com>",
@@ -113,7 +107,7 @@ describe("agents, inboxes and mail", () => {
         "<p>Your unique quarterly reference is <strong>QRT-9941-ZEBRA</strong>.</p>"
       ].join("\r\n")
     )
-    await runtime.runPromise(Effect.flatMap(Effect.service(Mail), (m) => m.ingestRaw(raw, ["scout@agmx.test"], { dmarc: "PASS" })))
+    await mailService.ingestRaw(raw, ["scout@agmx.test"], { dmarc: "PASS" })
     const found = await call("GET", "/messages?q=QRT-9941-ZEBRA", undefined, scout.key)
     expect(found.status).toBe(200)
     expect(found.body.messages.length).toBeGreaterThanOrEqual(1)
@@ -168,12 +162,19 @@ describe("agents, inboxes and mail", () => {
     expect(bad.body._tag).toBe("InvalidRequest")
   })
 
-  it("enforces the daily send quota", async () => {
+  it("reserves the final daily send once across concurrent requests", async () => {
     const pg = postgres(url, { max: 1 })
-    await pg`update usage_daily set sent = 50 where user_id = ${ownerId}`
-    await pg.end()
-    const blocked = await call("POST", "/messages", { to: "ledger@agmx.test", subject: "x", text: "y" }, scout.key)
-    expect(blocked.body).toMatchObject({ _tag: "QuotaExceeded", limit: "daily_sends" })
+    try {
+      await pg`update usage_daily set sent = 49 where user_id = ${ownerId} and day = (now() at time zone 'UTC')::date`
+      const sends = await Promise.all(Array.from({ length: 5 }, () =>
+        call("POST", "/messages", { to: "ledger@agmx.test", subject: "Final send", text: "hello" }, scout.key)))
+      expect(sends.filter((r) => r.status === 200)).toHaveLength(1)
+      const refused = sends.filter((r) => r.status === 402)
+      expect(refused).toHaveLength(4)
+      for (const r of refused) expect(r.body).toMatchObject({ _tag: "QuotaExceeded", limit: "daily_sends", max: 50, used: 50 })
+      const [usage] = await pg`select sent from usage_daily where user_id = ${ownerId} and day = (now() at time zone 'UTC')::date`
+      expect(usage.sent).toBe(50)
+    } finally { await pg.end() }
   })
 })
 
@@ -209,8 +210,8 @@ describe("agent self sign-up", () => {
     const pg = postgres(url, { max: 1 })
     await pg`insert into "user" (id, name, email, plan) values ('usr_other', 'Other', 'other@example.com', 'pro') on conflict (id) do nothing`
     await pg.end()
-    const [{ runtime }, { Agents }] = await Promise.all([import("~/server/runtime"), import("~/server/services/Agents")])
-    const otherKey = (await runtime.runPromise(Effect.flatMap(Effect.service(Agents), (a) => a.mintKey("usr_other", null, "other")))).key
+    const { agentsService } = await import("~/server/services/Agents")
+    const otherKey = (await agentsService.mintKey("usr_other", null, "other")).key
 
     const addressed = await call("POST", "/signup", { name: "PrivateBot", ownerEmail: "owner@example.com" }, "")
     expect(addressed.status).toBe(200)
@@ -284,9 +285,9 @@ describe("inbound limits", () => {
   })
 
   it("rejects messages larger than the plan's inbound size", async () => {
-    const [{ runtime }, { Quota }] = await Promise.all([import("~/server/runtime"), import("~/server/services/Quota")])
-    const result = await runtime.runPromise(Effect.flatMap(Effect.service(Quota), (q) => q.admitInbound(ownerId, 60 * 1024 * 1024)))
-    expect(result.ok).toBe(false)
+    const { quotaService } = await import("~/server/services/Quota")
+    expect(quotaService.admitInbound(60 * 1024 * 1024, "pro", 0).ok).toBe(false)
+    expect(quotaService.admitInbound(1024, "pro", 0).ok).toBe(true)
   })
 })
 
@@ -304,29 +305,25 @@ describe("attachment storage cleanup", () => {
 
 describe("mcp server", () => {
   it("lists all 22 tools with object schemas and surfaces tagged errors", async () => {
-    const [{ runtime }, { Agents }, { handleRpc }] = await Promise.all([
-      import("~/server/runtime"),
-      import("~/server/services/Agents"),
-      import("~/server/mcp")
-    ])
-    const principal = await runtime.runPromise(Effect.flatMap(Effect.service(Agents), (a) => a.authenticate(ownerKey)))
+    const [{ agentsService }, { handleRpc }] = await Promise.all([import("~/server/services/Agents"), import("~/server/mcp")])
+    const principal = await agentsService.authenticate(ownerKey)
     expect(principal).not.toBeNull()
 
-    const init = (await runtime.runPromise(handleRpc(principal!, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }))) as {
+    const init = (await handleRpc(principal!, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } })) as {
       result: { protocolVersion: string; serverInfo: { name: string } }
     }
     expect(init.result.protocolVersion).toBe("2025-06-18")
     expect(init.result.serverInfo.name).toBe("agmx")
 
-    const listed = (await runtime.runPromise(handleRpc(principal!, { jsonrpc: "2.0", id: 2, method: "tools/list" }))) as {
+    const listed = (await handleRpc(principal!, { jsonrpc: "2.0", id: 2, method: "tools/list" })) as {
       result: { tools: Array<{ name: string; inputSchema: { type: string } }> }
     }
     expect(listed.result.tools).toHaveLength(22)
     for (const t of listed.result.tools) expect(t.inputSchema.type).toBe("object")
 
-    const missing = (await runtime.runPromise(
-      handleRpc(principal!, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_message", arguments: { messageId: "msg_does_not_exist" } } })
-    )) as { result: { isError: boolean; content: Array<{ text: string }> } }
+    const missing = (await handleRpc(principal!, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_message", arguments: { messageId: "msg_does_not_exist" } } })) as {
+      result: { isError: boolean; content: Array<{ text: string }> }
+    }
     expect(missing.result.isError).toBe(true)
     expect(JSON.parse(missing.result.content[0]!.text)).toMatchObject({ _tag: "NotFound", error: "NotFound" })
   })

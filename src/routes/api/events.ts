@@ -15,7 +15,7 @@ export const Route = createFileRoute("/api/events")({
             ctrl = c
             const send = (s: string) => { if (!closed) try { c.enqueue(enc.encode(s)) } catch { close() } }
             send("retry: 3000\nevent: ready\ndata: {}\n\n")
-            unsub = events.subscribe((ev) => { if (ev.userId === principal.userId) send(`event: mail\ndata: ${JSON.stringify(ev)}\n\n`) })
+            unsub = events.subscribe(principal.userId, (ev) => send(`event: mail\ndata: ${JSON.stringify(ev)}\n\n`))
             ping = setInterval(() => send(": ping\n\n"), 20_000)
           },
           cancel: close
