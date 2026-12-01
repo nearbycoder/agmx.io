@@ -3,7 +3,6 @@ import { ApiErrorBase } from "~/shared/api/errors"
 import { env } from "./env"
 import { accountService } from "./services/Account"
 import { agentsService } from "./services/Agents"
-import { thunk } from "./services/Db"
 import { mailService } from "./services/Mail"
 
 const VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05", "2025-11-25"], LATEST = "2025-06-18"
@@ -64,7 +63,7 @@ const callTool = async (p: D.Principal, name: string, args: unknown) => {
     console.error("MCP tool failed", e); return { isError: true, content: [{ type: "text", text: "Internal error while running the tool." }] }
   }
 }
-export const handleRpcAsync = async (p: D.Principal, m: JsonRpcRequest) => {
+export const handleRpc = async (p: D.Principal, m: JsonRpcRequest) => {
   switch (m.method) {
     case "initialize": { const req = typeof m.params?.protocolVersion === "string" ? m.params.protocolVersion : LATEST; return res(m.id, { protocolVersion: VERSIONS.includes(req) ? req : LATEST, capabilities: { tools: { listChanged: false } }, serverInfo: { name: "agmx", title: "AGMX — email for agents", version: "1.0.0", websiteUrl: env.appUrl }, instructions: INSTRUCTIONS }) }
     case "ping": return res(m.id, {})
@@ -75,4 +74,3 @@ export const handleRpcAsync = async (p: D.Principal, m: JsonRpcRequest) => {
     default: return m.id === undefined || m.method.startsWith("notifications/") ? null : { jsonrpc: "2.0", id: m.id, error: { code: -32601, message: `Method not found: ${m.method}` } }
   }
 }
-export const handleRpc = (p: D.Principal, m: JsonRpcRequest) => thunk(() => handleRpcAsync(p, m))

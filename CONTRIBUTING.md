@@ -29,6 +29,20 @@ bun run build
 
 > Note: `tests/*.test.ts` drop and recreate the `public` schema in `TEST_DATABASE_URL` on each run — always point it at a dedicated test database.
 
+### Performance benchmarks
+
+Run the mail benchmarks against a dedicated PostgreSQL database whose name contains `bench`. The harness exercises the API handler with API-key authentication, the mail engine and 32 concurrent clients. It can also compare ordered search results against a reference SQL query.
+
+```sh
+createdb agmx_bench
+export BENCH_DATABASE_URL=postgres://localhost/agmx_bench
+bun run bench --seed-only
+bun run bench --no-seed --verify-only
+bun run bench --no-seed --iterations 120 --json result.json
+```
+
+Use `--filter` with a regular expression to select workloads. Use `--reset` to replace an existing benchmark dataset. Measurements and the procedure for comparing two revisions are in the [performance report](benchmarks/README.md).
+
 ### API & SDK Changes
 
 If you change any endpoint or schema under `src/shared/api/`, regenerate the OpenAPI spec and TypeScript SDK types and commit the result (CI enforces that they stay in sync):
@@ -49,5 +63,5 @@ bun run db:generate
 ## Pull Requests
 
 - Keep changes focused and include tests for new behavior or bug fixes.
-- Follow the existing code style (Effect 4 services, Drizzle queries, TanStack Start routes).
+- Follow the existing code style (async TypeScript services, Postgres and Drizzle queries, TanStack Start routes).
 - Never commit secrets, `.env` files, or instance-specific credentials.

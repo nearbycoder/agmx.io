@@ -1,16 +1,23 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { drizzle } from "drizzle-orm/postgres-js"
-import type { Context, Effect } from "effect"
 import postgres from "postgres"
 import type * as D from "~/shared/api/domain"
 import { Conflict, Forbidden, InvalidRequest, NotFound } from "~/shared/api/errors"
 import * as schema from "../db/schema"
 import { env } from "../env"
 
-const g = globalThis as unknown as { __agmxSql?: ReturnType<typeof postgres>; __agmxEvents?: Set<(e: MailEvent) => void> }
-export const sqlClient = g.__agmxSql ?? postgres(env.databaseUrl, { max: Number(process.env.DATABASE_POOL_SIZE ?? 10), onnotice: () => {} })
-if (!env.isProduction) g.__agmxSql = sqlClient
+type Sql = ReturnType<typeof postgres>
+const g = globalThis as unknown as { __agmxSql?: Sql; __agmxEventsByUser?: Map<string, Set<(e: MailEvent) => void>> }
+/**
+ * Nitro workers and TanStack requests share this pool. Drizzle configures its date parsers and
+ * JSON serializers, so raw queries read timestamps as strings and pass JSON parameters as text.
+ */
+export const sqlClient = g.__agmxSql ??= postgres(env.databaseUrl, { max: Number(process.env.DATABASE_POOL_SIZE ?? 10), onnotice: () => {} })
+export const closeDatabase = async () => {
+  await sqlClient.end()
+  if (g.__agmxSql === sqlClient) delete g.__agmxSql
+}
 
 export const db = drizzle(sqlClient, { schema, casing: "snake_case" })
 type Database = typeof db
@@ -19,7 +26,7 @@ type DbOrTx = Database | Transaction
 
 const txStore = new AsyncLocalStorage<DbOrTx>()
 export const currentDb = (): DbOrTx => txStore.getStore() ?? db
-const isUniqueViolation = (cause: unknown): boolean => {
+export const isUniqueViolation = (cause: unknown): boolean => {
   for (let i = 0, c: unknown = cause; i < 4 && c && typeof c === "object"; i++, c = "cause" in c ? (c as { cause: unknown }).cause : undefined)
     if ("code" in c && (c as { code: unknown }).code === "23505") return true
   return false
@@ -31,11 +38,17 @@ export const useUnique = async <A>(f: (d: DbOrTx) => Promise<A>): Promise<A | nu
 }
 export const withTransaction = async <A>(f: () => Promise<A>): Promise<A> => txStore.getStore() ? f() : db.transaction((tx) => txStore.run(tx, f))
 
-interface MailEvent { readonly type: "message.received" | "message.sent" | "message.updated" | "message.deleted" | "message.status"; readonly userId: string; readonly inboxId: string; readonly messageId: string; readonly threadId: string }
-const listeners = (g.__agmxEvents ??= new Set())
+export interface MailEvent { readonly type: "message.received" | "message.sent" | "message.updated" | "message.deleted" | "message.status"; readonly userId: string; readonly inboxId: string; readonly messageId: string; readonly threadId: string }
+const listeners = (g.__agmxEventsByUser ??= new Map())
+/** In-process mail events, delivered only to the listeners of the account they belong to. */
 export const events = {
-  publish(e: MailEvent) { for (const fn of listeners) try { fn(e) } catch {} },
-  subscribe(fn: (e: MailEvent) => void) { listeners.add(fn); return () => { listeners.delete(fn) } }
+  publish(e: MailEvent) { for (const fn of listeners.get(e.userId) ?? []) try { fn(e) } catch {} },
+  subscribe(userId: string, fn: (e: MailEvent) => void) {
+    let set = listeners.get(userId)
+    if (!set) listeners.set(userId, (set = new Set()))
+    set.add(fn)
+    return () => { set.delete(fn); if (!set.size && listeners.get(userId) === set) listeners.delete(userId) }
+  }
 }
 
 export const inv = (message: string, field?: string): never => { throw new InvalidRequest({ message, field }) }
@@ -115,7 +128,3 @@ export const toDomain = (r: schema.DomainRow): D.DomainT => {
 export const toWebhookDelivery = (r: schema.WebhookDeliveryRow): D.WebhookDeliveryT => ({
   id: r.id, event: r.event, url: r.url, status: r.status, attempts: r.attempts, responseStatus: r.responseStatus, lastError: r.lastError, createdAt: iso(r.createdAt), deliveredAt: isoN(r.deliveredAt)
 })
-
-export const thunk = <A>(fn: () => Promise<A>): Effect.Effect<A, never, never> => ({ __run: fn }) as unknown as Effect.Effect<A, never, never>
-export const serviceTag = <Id extends string, S extends Record<string, unknown>>(key: Id, impl: S) => ({ key, __svc: impl }) as unknown as Context.Service<Id, S>
-export const Db = serviceTag("agmx/services/Db", { use: <A>(f: (d: DbOrTx) => Promise<A>) => thunk(() => f(currentDb())), useUnique: <A>(f: (d: DbOrTx) => Promise<A>) => thunk(() => useUnique(f)) })

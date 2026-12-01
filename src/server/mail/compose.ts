@@ -22,7 +22,7 @@ const part = (ct: string, body: string) => !NON_ASCII.test(body) && !LONG_LINE.t
 let bSeq = 0, dSec = 0, dStr = ""
 const utcDate = () => { const s = (Date.now() / 1000) | 0; if (s !== dSec) { dSec = s; dStr = new Date(s * 1000).toUTCString() }; return dStr }
 
-export const composeMime = (i: ComposeInput): Promise<Buffer> => {
+export const composeMime = (i: ComposeInput): Buffer => {
   let h = "X-Mailer: AGMX"
   if (i.headers) for (const k in i.headers) h += `\r\n${k}: ${encW(i.headers[k]!)}`
   h += `\r\nFrom: ${fmtA(i.from)}`
@@ -34,11 +34,11 @@ export const composeMime = (i: ComposeInput): Promise<Buffer> => {
   if (i.references?.length) h += `\r\nReferences: ${i.references.join(" ")}`
   h += `\r\nDate: ${utcDate()}\r\nMIME-Version: 1.0\r\n`
   const main = i.text && i.html ? (() => { const b = `--agmx_${(++bSeq).toString(36)}`; return `Content-Type: multipart/alternative; boundary="${b}"\r\n\r\n--${b}\r\n${part("text/plain", i.text!)}\r\n--${b}\r\n${part("text/html", i.html!)}\r\n--${b}--` })() : i.html ? part("text/html", i.html) : part("text/plain", i.text ?? "")
-  if (!i.attachments.length) return Promise.resolve(Buffer.from(`${h}${main}\r\n`, "utf8"))
+  if (!i.attachments.length) return Buffer.from(`${h}${main}\r\n`, "utf8")
   const b = `--agmx_m_${(++bSeq).toString(36)}`
   let out = `${h}Content-Type: multipart/mixed; boundary="${b}"\r\n\r\n--${b}\r\n${main}`
   for (const a of i.attachments) { const fn = encW(a.filename.replace(/[\r\n"]/g, "_")); out += `\r\n--${b}\r\nContent-Type: ${a.contentType}; name="${fn}"\r\nContent-Disposition: attachment; filename="${fn}"\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(a.content)}` }
-  return Promise.resolve(Buffer.from(`${out}\r\n--${b}--\r\n`, "utf8"))
+  return Buffer.from(`${out}\r\n--${b}--\r\n`, "utf8")
 }
 
 const KEPT = new Set(["date", "message-id", "in-reply-to", "references", "list-unsubscribe", "list-id", "return-path", "x-mailer", "auto-submitted", "precedence", "x-auto-response-suppress", "authentication-results", "content-language", "x-agmx-tag", "x-agmx-forward-hops"])
@@ -51,7 +51,7 @@ const parseParams = (v: string) => { const [first, ...rest] = v.split(";"), para
 const splitHB = (b: Buffer) => { const c = b.indexOf("\r\n\r\n"), l = b.indexOf("\n\n"); return c >= 0 && (l < 0 || c < l) ? { head: b.subarray(0, c).toString("latin1"), body: b.subarray(c + 4) } : l >= 0 ? { head: b.subarray(0, l).toString("latin1"), body: b.subarray(l + 2) } : { head: b.toString("latin1"), body: Buffer.alloc(0) } }
 const addrs = (v?: string): Address[] => (v ? parseAddressList(decWords(v)).valid : [])
 
-export const parseMime = async (raw: Buffer | Uint8Array | string): Promise<ParsedEmail> => {
+export const parseMime = (raw: Buffer | Uint8Array | string): ParsedEmail => {
   const bytes = typeof raw === "string" ? Buffer.from(raw, "utf8") : Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
   const { head, body } = splitHB(bytes), all = new Map<string, string>(), headers: Record<string, string> = {}
   for (const [k, v] of parseHdrs(head)) { if (!all.has(k)) all.set(k, v); if (KEPT.has(k) && headers[k] === undefined) headers[k] = decWords(v).slice(0, 2000) }

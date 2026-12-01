@@ -4,7 +4,7 @@ import { InvalidRequest, QuotaExceeded } from "~/shared/api/errors"
 import { isValidEmail, normalizeUsername, RESERVED_USERNAMES, USERNAME_RE } from "~/shared/address"
 import { agents, apiKeys, domains, inboxes, inboxRules, user, type AgentRow, type InboxRow, type InboxRuleRow } from "../db/schema"
 import { env, isSystemAddress } from "../env"
-import { canAccessAgent, conf, currentDb as db, forb, inv, iso, isoN, newId, nf, randomToken, requireAccount, serviceTag, sha256, sqlClient, thunk, toAgent, toInbox, useUnique, withTransaction } from "./Db"
+import { canAccessAgent, conf, currentDb as db, forb, inv, iso, isoN, newId, nf, randomToken, requireAccount, sha256, sqlClient, toAgent, toInbox, useUnique, withTransaction } from "./Db"
 import { quotaService } from "./Quota"
 
 const ADJ = "swift,quiet,bright,clever,brave,lucid,nimble,steady,keen,calm,bold,witty,sunny,cosmic,amber,silver,neon,polar,rapid,zesty".split(",")
@@ -160,11 +160,11 @@ export const agentsService = {
   async deleteRule(p: D.Principal, id: string) { await requireRule(p, id); await db().delete(inboxRules).where(eq(inboxRules.id, id)) },
   async authenticate(key: string): Promise<D.Principal | null> {
     if (!key.startsWith("agmx_")) return null
-    const [r] = await sqlClient<{ id: string; user_id: string; agent_id: string | null; last_used_at: Date | null; email: string; role: string; plan: string }[]>`select k.id, k.user_id, k.agent_id, k.last_used_at, u.email, u.role, u.plan from api_keys k join "user" u on u.id = k.user_id where k.key_hash = ${sha256(key)} and k.revoked_at is null limit 1`
+    const [r] = await sqlClient<{ id: string; user_id: string; agent_id: string | null; last_used_at: string | null; email: string; role: string; plan: string }[]>`select k.id, k.user_id, k.agent_id, k.last_used_at, u.email, u.role, u.plan from api_keys k join "user" u on u.id = k.user_id where k.key_hash = ${sha256(key)} and k.revoked_at is null limit 1`
     if (!r) return null
-    const now = Date.now(), touched = lastUsedTouch.get(r.id) ?? (r.last_used_at?.getTime() ?? 0)
+    // last_used_at is only refreshed once a minute per key, so reading mail doesn't write on every request.
+    const now = Date.now(), touched = lastUsedTouch.get(r.id) ?? (r.last_used_at ? new Date(r.last_used_at).getTime() : 0)
     if (now - touched > 60_000) { lastUsedTouch.set(r.id, now); if (lastUsedTouch.size > 10_000) lastUsedTouch.clear(); void sqlClient`update api_keys set last_used_at = now() where id = ${r.id}`.catch(() => {}) }
     return { userId: r.user_id, email: r.email, role: r.role, plan: r.plan, kind: r.agent_id ? "agent_key" : "account_key", agentId: r.agent_id, apiKeyId: r.id }
   }
 }
-export const Agents = serviceTag("agmx/services/Agents", { mintKey: (u: string, a: string | null, n: string) => thunk(() => mintKey(u, a, n)), authenticate: (k: string) => thunk(() => agentsService.authenticate(k)) })
